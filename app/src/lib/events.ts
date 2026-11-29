@@ -29,6 +29,7 @@ export type Timer = {
 export type Features = {
   timer: boolean;
   router: boolean;
+  context: boolean;
   voice: boolean;
   tts: boolean;
   wake: boolean;
