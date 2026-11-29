@@ -7,12 +7,12 @@ from myagent_agent.safety import SafetyError
 def test_windows_launch_uses_only_the_allowlisted_executable():
     launched = []
     result = launch_allowed_app(
-        "excel",
+        "calculator",
         system="Windows",
         startfile=lambda target: launched.append(target),
     )
-    assert result == "Opened Excel."
-    assert launched == ["EXCEL.EXE"]
+    assert result == "Opened Calculator."
+    assert launched == ["calc.exe"]
 
 
 def test_windows_launch_resolves_office_install_path_when_shell_open_fails():
@@ -20,15 +20,15 @@ def test_windows_launch_resolves_office_install_path_when_shell_open_fails():
     def fail_startfile(_target):
         raise OSError("not found on PATH")
     result = launch_allowed_app(
-        "excel",
+        "word",
         system="Windows",
         startfile=fail_startfile,
         which=lambda _name: None,
-        registered_path=lambda _name: r"C:\\Program Files\\Microsoft Office\\root\\Office16\\EXCEL.EXE",
+        registered_path=lambda _name: r"C:\\Program Files\\Microsoft Office\\root\\Office16\\WINWORD.EXE",
         popen=lambda args, **kwargs: commands.append((args, kwargs)),
     )
-    assert result == "Opened Excel."
-    assert commands[0][0][0].endswith("EXCEL.EXE")
+    assert result == "Opened Word."
+    assert commands[0][0][0].endswith("WINWORD.EXE")
     assert commands[0][1]["close_fds"] is True
 
 
