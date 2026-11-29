@@ -60,3 +60,54 @@ def test_arbitrary_app_and_command_are_rejected():
         launch_allowed_app("powershell")
     with pytest.raises(SafetyError, match="approved app list"):
         launch_allowed_app("C:/Windows/System32/cmd.exe")
+
+
+def test_windows_excel_creates_a_new_blank_workbook_with_com():
+    class FakeWorkbooks:
+        def __init__(self):
+            self.add_calls = 0
+
+        def Add(self):
+            self.add_calls += 1
+
+    class FakeExcel:
+        def __init__(self):
+            self.Visible = False
+            self.Workbooks = FakeWorkbooks()
+
+    instances = []
+
+    def factory(progid):
+        assert progid == "Excel.Application"
+        app = FakeExcel()
+        instances.append(app)
+        return app
+
+    result = launch_allowed_app("excel", system="Windows", excel_factory=factory)
+
+    assert result == "Opened Excel with a new blank workbook."
+    assert len(instances) == 1
+    assert instances[0].Visible is True
+    assert instances[0].Workbooks.add_calls == 1
+
+
+def test_windows_excel_reports_com_failure_without_claiming_success():
+    def factory(_progid):
+        raise RuntimeError("Excel is not installed")
+
+    with __import__("pytest").raises(SafetyError, match="Could not create a blank Excel workbook"):
+        launch_allowed_app("excel", system="Windows", excel_factory=factory)
+
+
+def test_windows_excel_requires_pywin32_if_no_com_factory_is_available(monkeypatch):
+    import builtins
+    original_import = builtins.__import__
+
+    def blocked_import(name, *args, **kwargs):
+        if name == "win32com.client":
+            raise ImportError("not installed")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", blocked_import)
+    with __import__("pytest").raises(SafetyError, match="pywin32"):
+        launch_allowed_app("excel", system="Windows", excel_factory=None)
