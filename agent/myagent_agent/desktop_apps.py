@@ -97,6 +97,7 @@ def launch_allowed_app(
     popen: Callable[..., object] = subprocess.Popen,
     which: Callable[[str], str | None] = shutil.which,
     registered_path: Callable[[str], str | None] = _windows_registered_app,
+    excel_factory: Callable[[str], object] | None = None,
 ) -> str:
     """Launch one allowlisted app, returning a truthful result or a useful error."""
     app = APPS.get(str(app_id))
@@ -107,6 +108,8 @@ def launch_allowed_app(
     label = str(app["label"])
 
     if os_name == "Windows":
+        if app_id == "excel":
+            return _open_blank_excel_workbook(excel_factory)
         executable = str(app["windows"])
         shell_open = startfile or getattr(os, "startfile", None)
         if shell_open is not None:
@@ -141,3 +144,28 @@ def launch_allowed_app(
         raise SafetyError(f"I couldn't find an installed application for {label}.")
 
     raise SafetyError(f"Opening desktop applications isn't supported on {os_name}.")
+
+
+
+def _open_blank_excel_workbook(
+    factory: Callable[[str], object] | None = None,
+) -> str:
+    """Create a new, visible workbook through Excel's COM automation API."""
+    if factory is None:
+        try:
+            import win32com.client
+        except ImportError as exc:
+            raise SafetyError(
+                "Creating a blank Excel workbook requires the Windows pywin32 package. "
+                "Install the agent requirements and try again."
+            ) from exc
+        factory = win32com.client.DispatchEx
+
+    try:
+        excel = factory("Excel.Application")
+        excel.Visible = True
+        excel.Workbooks.Add()
+        # Deliberately do not call Quit(): the workbook belongs to the user.
+        return "Opened Excel with a new blank workbook."
+    except Exception as exc:
+        raise SafetyError(f"Could not create a blank Excel workbook: {exc}") from exc
