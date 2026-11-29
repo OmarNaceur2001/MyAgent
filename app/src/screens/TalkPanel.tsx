@@ -13,8 +13,9 @@ const SKILLS: { key: keyof Features; name: string; setup?: boolean }[] = [
   { key: "wake", name: "“Hey MyAgent” wake word", setup: true },
   { key: "tts", name: "Talking back (Piper)", setup: true },
   { key: "llm", name: "Understanding requests (Ollama)", setup: true },
+  { key: "context", name: "Active app and window context" },
   { key: "computer", name: "Web search, websites, YouTube" },
-  { key: "vision", name: "Seeing your screen" },
+  { key: "vision", name: "Visual screen understanding", setup: true },
 ];
 
 export function TalkPanel() {
