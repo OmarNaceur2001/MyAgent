@@ -252,6 +252,11 @@ if (!app.requestSingleInstanceLock()) {
       companionWin?.webContents.send("myagent:talk");
     });
     if (!ok) console.warn("[myagent] Ctrl+Shift+Space is taken by another app");
+    // Emergency stop for computer control, usable while another app is in front.
+    const stopOk = globalShortcut.register("CommandOrControl+Alt+Shift+X", () => {
+      companionWin?.webContents.send("myagent:stop");
+    });
+    if (!stopOk) console.warn("[myagent] Ctrl+Alt+Shift+X is taken; use the Stop button in the app instead");
   });
   app.on("will-quit", () => globalShortcut.unregisterAll());
   app.on("before-quit", () => {

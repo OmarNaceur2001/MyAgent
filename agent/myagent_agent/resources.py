@@ -131,10 +131,10 @@ class ResourcePermissions:
             raise SafetyError("That folder does not exist or cannot be opened.") from exc
         if not root.is_dir():
             raise SafetyError("Only folders can be granted.")
-        if _protected_scope(root):
-            raise SafetyError("System folders, application-data folders, and the entire user profile cannot be granted. Choose a specific working folder.")
         if root.parent == root:
             raise SafetyError("A whole drive or filesystem root cannot be granted. Choose a folder inside it.")
+        if _protected_scope(root):
+            raise SafetyError("System folders, application-data folders, and the entire user profile cannot be granted. Choose a specific working folder.")
         if _looks_sensitive(root):
             raise SafetyError("Credential and secret folders cannot be granted.")
         key = str(root)

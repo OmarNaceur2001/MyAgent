@@ -35,6 +35,17 @@ export type Features = {
   llm: boolean;
   vision: boolean;
   computer: boolean;
+  computer_control?: boolean; // optional packages for mouse/keyboard/window control are installed
+};
+
+export type ControlMode = "off" | "assisted" | "trusted";
+export type ComputerState = {
+  mode: ControlMode;
+  stopped: boolean;
+  trusted_seconds_left: number;
+  backend: string;
+  windows: boolean; // can see and manage windows (Windows only)
+  vision: boolean; // a local vision model is configured
 };
 
 export type Stats = { focus_minutes_today: number; sessions_today: number; coins: number };
@@ -59,6 +70,7 @@ export type AgentEvent =
   | { type: "agent.wake"; payload: Record<string, never> }
   | { type: "prefs"; payload: Prefs }
   | { type: "resource.permissions"; payload: { grants: ResourceGrant[] } }
+  | { type: "computer.state"; payload: ComputerState }
   | { type: "music.playing"; payload: { title: string; query: string } }
   | { type: "error"; payload: { message: string } };
 
@@ -84,5 +96,8 @@ export type CommandName =
   | "resources.grant"
   | "resources.update"
   | "resources.revoke"
+  | "computer.set_mode"
+  | "computer.stop"
+  | "computer.status"
   | "confirm.reply"
   | "agent.cancel";

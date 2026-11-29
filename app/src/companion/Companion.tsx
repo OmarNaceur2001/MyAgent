@@ -52,6 +52,9 @@ export function Companion() {
     [],
   );
 
+  // Global emergency stop: block every computer action and cancel the running task.
+  useEffect(() => desktop.onStopShortcut(() => send("computer.stop")), []);
+
   useEffect(() => {
     document.body.classList.add("transparent");
     return () => document.body.classList.remove("transparent");

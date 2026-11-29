@@ -18,6 +18,10 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 
 from . import __version__, events
 from .brain import Brain
+from .computer import ControlPolicy
+from .computer.backend import default_backend
+from .computer.service import ComputerService
+from .computer.vision import VisionModel
 from .config import settings
 from .providers import create_llm
 from .memory import ShortMemory
@@ -68,7 +72,12 @@ timers = TimerService(hub.broadcast, store)
 llm = create_llm(settings)
 broker = ConfirmationBroker()
 resource_permissions = ResourcePermissions(DATA_DIR / "resource_permissions.json")
-toolbox = Toolbox(timers, emit=lambda e: emit(e), resources=resource_permissions)
+computer_policy = ControlPolicy(DATA_DIR / "computer_control.json")  # OFF until the user turns it on
+computer = ComputerService(
+    computer_policy, default_backend(), VisionModel(settings.ollama_url, settings.vision_model),
+    screens_dir=DATA_DIR / "screens", emit=lambda e: emit(e),
+)
+toolbox = Toolbox(timers, emit=lambda e: emit(e), resources=resource_permissions, computer=computer)
 
 
 async def emit(evt: dict) -> None:
@@ -94,14 +103,24 @@ def prefs_event() -> dict:
     return events.event("prefs", **prefs.values)
 
 
+def computer_state_event() -> dict:
+    return events.event("computer.state", **computer_policy.state(), backend=computer.backend.name,
+                        windows=computer.backend.can_inspect_windows,
+                        vision=bool(computer.vision and computer.vision.enabled))
+
+
 def resource_permissions_event() -> dict:
     return events.event("resource.permissions", grants=resource_permissions.list())
 
 
 async def features() -> dict[str, bool]:
     """What actually works right now. The UI labels the rest "coming soon"."""
+    import importlib.util
+
     return {"timer": True, "router": True, **voice.features(), "llm": await llm.available(),
-            "vision": False, "computer": True}
+            "vision": computer.vision.enabled if computer.vision else False,
+            "computer": True,
+            "computer_control": importlib.util.find_spec("pyautogui") is not None}
 
 
 @asynccontextmanager
@@ -142,6 +161,7 @@ async def ws_endpoint(ws: WebSocket) -> None:
     await ws.send_json(events.event("stats", **store.stats()))
     await ws.send_json(prefs_event())
     await ws.send_json(resource_permissions_event())
+    await ws.send_json(computer_state_event())
     await ws.send_json(events.status("working" if brain.busy else "idle"))
     try:
         while True:
@@ -212,6 +232,23 @@ async def _handle(name: str, args: dict) -> None:
     elif name == "resources.revoke":
         resource_permissions.revoke(str(args.get("path", "")))
         await hub.broadcast(resource_permissions_event())
+    elif name == "computer.set_mode":
+        mode = str(args.get("mode", "off"))
+        if mode not in {"off", "assisted", "trusted"}:
+            await hub.broadcast(events.error(f"Unknown computer-control mode: {mode}"))
+            return
+        await computer.set_mode(mode, float(args.get("minutes") or 30))
+        if mode == "off":
+            await brain.cancel()
+    elif name == "computer.stop":
+        # Emergency stop: block every further action first, then cancel whatever is running.
+        await computer.emergency_stop()
+        voice.stop_speaking()
+        voice.end_conversation()
+        await brain.cancel()
+        await hub.broadcast(events.message("Emergency stop. I've stopped controlling the computer.", tone="neutral"))
+    elif name == "computer.status":
+        await hub.broadcast(computer_state_event())
     elif name == "prefs.set":
         key, value = str(args.get("key", "")), args.get("value")
         if not prefs.set(key, value):

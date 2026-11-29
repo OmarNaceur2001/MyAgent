@@ -7,7 +7,9 @@ Deliberately small. MyAgent may ONLY:
   • start timers and games (inside MyAgent itself)
   • list/read files in explicitly granted folders; create/replace/delete files only
     in write-enabled folders and only after the user confirms the exact action
-There are still no shell, arbitrary app-launch, OS-settings, credential-store, or whole-drive tools. App launch is limited to the explicit allowlist.
+There are still no shell, OS-settings, credential-store, or whole-drive tools. `open_app` is limited to the explicit allowlist.
+When the user switches on Computer control, the tools in computer/tools.py (mouse, keyboard, windows) are added;
+they are gated per action by computer/policy.py and are hidden from the model while control is off.
 """
 
 from __future__ import annotations
@@ -41,6 +43,10 @@ class Tool:
     risk: str = "safe"  # "safe" | "confirm"
     confirm: Callable[[dict], str] | None = None
     title: Callable[[dict], str] | None = None  # short label for the step list
+    # Dynamic gate, run just before the handler. Returns a question that the user must approve, None to
+    # proceed, or raises SafetyError to refuse. Used where risk depends on what is on screen right now.
+    precheck: Callable[[dict], Awaitable[str | None]] | None = None
+    group: str = "core"  # "computer" tools are only offered to the model while control is switched on
 
     def schema(self) -> dict:
         return {"type": "function", "function": {"name": self.name, "description": self.description, "parameters": self.parameters}}
@@ -57,16 +63,25 @@ class Toolbox:
     def __init__(self, timers: Any = None, emit: Emit | None = None,
                  opener: Callable[[str], Any] | None = None,
                  youtube: Callable[[str], Awaitable[tuple[str, str] | None]] | None = None,
-                 resources: ResourcePermissions | None = None):
+                 resources: ResourcePermissions | None = None, computer: Any = None):
         self.timers = timers
+        self.computer = computer  # ComputerService | None
         self.emit = emit
         self._open = opener or webbrowser.open
         self._find_video = youtube or find_youtube_video
         self.resources = resources
         self.tools: dict[str, Tool] = {t.name: t for t in self._build()}
+        if computer is not None:
+            from .computer.tools import computer_tools
+
+            self.tools.update({t.name: t for t in computer_tools(computer, Tool, _obj, S)})
+
+    def computer_enabled(self) -> bool:
+        return bool(self.computer is not None and self.computer.is_active)
 
     def schemas(self) -> list[dict]:
-        return [t.schema() for t in self.tools.values()]
+        on = self.computer_enabled()
+        return [t.schema() for t in self.tools.values() if t.group != "computer" or on]
 
     def _build(self) -> list[Tool]:
         return [

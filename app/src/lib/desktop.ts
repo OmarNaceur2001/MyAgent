@@ -11,6 +11,7 @@ type DesktopApi = {
   selectFolder: () => Promise<string | null>;
   getAgentToken: () => Promise<string | null>;
   onTalkShortcut: (cb: () => void) => () => void;
+  onStopShortcut: (cb: () => void) => () => void;
 };
 
 declare global {
@@ -28,6 +29,7 @@ export const desktop: DesktopApi = {
   selectFolder: () => window.myagent?.selectFolder() ?? Promise.resolve(null),
   getAgentToken: () => window.myagent?.getAgentToken() ?? Promise.resolve(null),
   onTalkShortcut: (cb) => window.myagent?.onTalkShortcut(cb) ?? (() => {}),
+  onStopShortcut: (cb) => window.myagent?.onStopShortcut(cb) ?? (() => {}),
 };
 
 export const isDesktop = () => !!window.myagent;

@@ -1,0 +1,6 @@
+# Optional: lets MyAgent see and operate your computer (mouse, keyboard, windows, controls).
+# Install into agent/.venv:  python -m pip install -r requirements-computer.txt
+pyautogui>=0.9.54
+pyperclip>=1.9
+Pillow>=10
+pywinauto>=0.6.8; sys_platform == "win32"

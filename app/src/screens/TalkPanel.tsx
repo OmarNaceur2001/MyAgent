@@ -3,6 +3,7 @@ import { useEffect, useRef } from "react";
 import type { Features } from "../lib/events";
 import { VoiceSettings } from "../components/VoiceSettings";
 import { ResourceSettings } from "../components/ResourceSettings";
+import { ComputerControl } from "../components/ComputerControl";
 import { useMyAgent } from "../lib/store";
 
 // "setup": built, but needs something installed/running on this PC.
@@ -14,7 +15,8 @@ const SKILLS: { key: keyof Features; name: string; setup?: boolean }[] = [
   { key: "tts", name: "Talking back (Piper)", setup: true },
   { key: "llm", name: "Understanding requests (Ollama)", setup: true },
   { key: "computer", name: "Web search, websites, YouTube" },
-  { key: "vision", name: "Seeing your screen" },
+  { key: "computer_control", name: "Controlling your computer (mouse, keyboard, windows)", setup: true },
+  { key: "vision", name: "Seeing your screen (vision model)", setup: true },
 ];
 
 export function TalkPanel() {
@@ -66,6 +68,7 @@ export function TalkPanel() {
       </div>
 
       <VoiceSettings />
+      <ComputerControl />
       <ResourceSettings />
 
       <section className="skills" aria-label="What MyAgent can do">

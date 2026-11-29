@@ -16,4 +16,10 @@ contextBridge.exposeInMainWorld("myagent", {
     ipcRenderer.on("myagent:talk", handler);
     return () => ipcRenderer.removeListener("myagent:talk", handler);
   },
+  // Ctrl+Alt+Shift+X (global shortcut) → emergency stop of computer control
+  onStopShortcut: (cb) => {
+    const handler = () => cb();
+    ipcRenderer.on("myagent:stop", handler);
+    return () => ipcRenderer.removeListener("myagent:stop", handler);
+  },
 });

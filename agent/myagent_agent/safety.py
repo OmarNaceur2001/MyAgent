@@ -84,7 +84,9 @@ class ActionLog:
                 return [redact(item) for item in value]
             return value
 
-        safe_result = "[file content omitted from action log]" if tool == "read_file" else result[:500]
+        if tool in {"type_text", "ui_set_text", "write_clipboard"} and isinstance(args.get("text"), str):
+            args = {**args, "text": f"[redacted {len(args['text'])} characters]"}
+        safe_result = "[file content omitted from action log]" if tool in {"read_file", "read_clipboard", "screenshot"} else result[:500]
         if tool == "write_file":
             safe_result = "File operation completed; written text omitted from action log."
         entry = {

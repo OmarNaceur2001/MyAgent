@@ -19,7 +19,7 @@ Keep the three in sync when adding an event.
 
 | type | payload | when |
 |---|---|---|
-| `hello` | `{ version, features: { timer, router, voice, tts, llm, vision, computer } }` | on connect; `features` says honestly what works right now (e.g. `llm` is false if Ollama isn't running) |
+| `hello` | `{ version, features: { timer, router, voice, tts, llm, vision, computer, computer_control } }` | on connect; `features` says honestly what works right now (e.g. `llm` is false if Ollama isn't running) |
 | `agent.status` | `{ state, detail? }` | state = `idle` `listening` `thinking` `working` `speaking` `waiting_confirmation` `error` |
 | `agent.transcript` | `{ text, final }` | what the user said or typed |
 | `agent.message` | `{ text, tone? }` | something MyAgent says; tone = `neutral` `happy` `confused` `sad` |
@@ -27,6 +27,7 @@ Keep the three in sync when adding an event.
 | `agent.step` | `{ task_id, step_id, title, status, note? }` | status = `running` `done` `failed` `skipped`; unknown `step_id` = new step |
 | `agent.confirm` | `{ request_id, action, details }` | MyAgent needs permission before a risky action |
 | `agent.confirm_closed` | `{ request_id }` | the question was answered or timed out (60 s → "no") |
+| `computer.state` | `{ mode, stopped, trusted_seconds_left, backend, windows, vision }` | on connect and whenever computer-control mode changes; mode = `off` `assisted` `trusted` |
 | `agent.done` | `{ task_id, ok, summary }` | task finished |
 | `timer.state` | `{ timer: Timer \| null }` | any timer change (start, pause, resume, stop, phase change) |
 | `timer.done` | `{ kind, label, next_kind? }` | a timer/phase finished |
@@ -67,6 +68,9 @@ The agent does **not** send a tick every second. The UI counts down locally from
 | `resources.grant` | `{ path, read, write }`: add a folder selected with the native Electron folder picker |
 | `resources.update` | `{ path, read?, write? }`: change one or both permissions |
 | `resources.revoke` | `{ path }`: revoke a folder grant immediately |
+| `computer.set_mode` | `{ mode, minutes? }`: `off` `assisted` `trusted` (trusted is time-boxed, default 30, max 60 min) |
+| `computer.stop` | `{}`: emergency stop: block all computer actions, cancel the running task; any `computer.set_mode` resumes |
+| `computer.status` | `{}`: request the current `computer.state` |
 | `game.result` | `{ game, outcome }`: outcome from the user's side, `win` `lose` `draw`; wins/draws earn coins |
 | `confirm.reply` | `{ request_id, approved }` |
 | `agent.cancel` | `{}`: stop the current task (also: saying "stop") |

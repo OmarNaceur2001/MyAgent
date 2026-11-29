@@ -627,3 +627,13 @@ kbd {
 .resource-footnote { border-top: 1px solid var(--line-soft); padding-top: 8px; }
 .resource-notice { color: var(--coral-deep, #9E6249); }
 .resource-refresh { justify-self: start; padding: 6px 10px; font-size: var(--fs-xs); }
+
+/* Computer control */
+.computer-control .mode-list { display: grid; gap: 8px; margin: 10px 0; }
+.computer-control .mode-option {
+  display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px;
+  border: 2px solid var(--line, rgba(0, 0, 0, 0.12)); border-radius: 12px; cursor: pointer;
+}
+.computer-control .mode-option[data-selected="true"] { border-color: var(--mint-deep, #2e8b6e); }
+.computer-control .mode-option span { display: grid; gap: 2px; }
+.computer-control kbd { font: inherit; padding: 0 5px; border: 1px solid currentColor; border-radius: 5px; opacity: 0.8; }

@@ -35,6 +35,8 @@ class Settings:
     groq_api_key: str = os.environ.get("GROQ_API_KEY", "").strip()
     groq_base_url: str = os.environ.get("GROQ_BASE_URL", "https://api.groq.com/openai/v1").strip()
     groq_model: str = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b").strip()
+    # Optional local vision model for screen understanding (never downloaded automatically).
+    vision_model: str = os.environ.get("MYAGENT_VISION_MODEL", "").strip()
     # Unload the model from the GPU after this much idle time (keeps the PC cool).
     keep_alive: str = _get_env("MYAGENT_KEEP_ALIVE", "MIMO_KEEP_ALIVE", "2m")
     max_steps: int = int(_get_env("MYAGENT_MAX_STEPS", "MIMO_MAX_STEPS", "8"))
