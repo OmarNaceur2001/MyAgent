@@ -120,7 +120,7 @@ def route(raw: str) -> Intent | None:
 
     # Arabic direct commands for opening Excel, including a blank workbook.
     if re.fullmatch(
-        r"(?:(?:من فضلك)\\s+)?(?:افتح|شغل|شغّل|ابدأ)\\s+(?:لي\\s+)?(?:(?:ملف|ورقة|صفحة)\\s+)?(?:مايكروسوفت\\s+)?(?:excel|اكسل)(?:\\s+(?:فارغ|فارغة|جديد|جديدة))?",
+        r"(?:(?:من فضلك)\s+)?(?:افتح|شغل|شغّل|ابدأ)\s+(?:لي\s+)?(?:(?:ملف|ورقة|صفحة)\s+)?(?:مايكروسوفت\s+)?(?:excel|اكسل)(?:\s+(?:فارغ|فارغة|جديد|جديدة))?",
         text,
     ):
         return Intent("app.open", {"app": "excel"})
