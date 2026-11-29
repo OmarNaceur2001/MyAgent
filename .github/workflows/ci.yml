@@ -5,9 +5,9 @@ permissions:
 
 on:
   push:
-    branches: [main, design/omar-character-refresh, feature/scoped-local-access]
+    branches: [main, design/omar-character-refresh, feature/scoped-local-access, refactor/agent-workspace-foundation]
   pull_request:
-    branches: [main]
+    branches: [main, design/omar-character-refresh]
 
 jobs:
   agent-tests:
