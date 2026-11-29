@@ -59,6 +59,11 @@ def test_unknown_goes_to_llm(text):
 
 @pytest.mark.parametrize("text,app", [
     ("open Excel app", "excel"),
+    ("افتح Excel", "excel"),
+    ("افتح لي Excel", "excel"),
+    ("افتح لي ملف Excel فارغ", "excel"),
+    ("افتح لي ورقة Excel فارغة", "excel"),
+    ("شغل Excel", "excel"),
     ("open me a blank Excel sheet", "excel"),
     ("open a blank spreadsheet in Excel", "excel"),
     ("start a new workbook in Microsoft Excel", "excel"),
