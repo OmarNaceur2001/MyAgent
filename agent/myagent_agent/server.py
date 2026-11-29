@@ -18,6 +18,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from . import __version__, events
 from .brain import Brain
 from .config import settings
+from .context import is_context_supported
 from .llm import OllamaLLM
 from .memory import ShortMemory
 from .prefs import Prefs
@@ -98,8 +99,8 @@ def resource_permissions_event() -> dict:
 
 async def features() -> dict[str, bool]:
     """What actually works right now. The UI labels the rest "coming soon"."""
-    return {"timer": True, "router": True, **voice.features(), "llm": await llm.available(),
-            "vision": False, "computer": True}
+    return {"timer": True, "router": True, "context": is_context_supported(),
+            **voice.features(), "llm": await llm.available(), "vision": False, "computer": True}
 
 
 @asynccontextmanager

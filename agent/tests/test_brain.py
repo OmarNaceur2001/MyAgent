@@ -44,6 +44,26 @@ def final_steps(sent):
     return list(out.values())
 
 
+def test_brain_receives_foreground_context_as_untrusted_metadata(tmp_path):
+    class ContextLLM(FakeLLM):
+        async def chat(self, messages, tools):
+            self.system_prompt = messages[0]["content"]
+            return await super().chat(messages, tools)
+
+    llm = ContextLLM([Reply(content="I can see you are in Messenger.")])
+    async def emit(_event):
+        pass
+    toolbox = Toolbox(None, emit=emit, opener=lambda _url: None)
+    agent = Brain(
+        llm, toolbox, emit, ConfirmationBroker(), ActionLog(tmp_path / "log.jsonl"),
+        context_provider=lambda: {"application": "chrome.exe", "title": "Messenger - Google Chrome"},
+    )
+    asyncio.run(agent.run("help me with this page", "context-test"))
+    assert "Messenger - Google Chrome" in llm.system_prompt
+    assert "untrusted metadata" in llm.system_prompt
+    assert "does not reveal page contents" in llm.system_prompt
+
+
 def test_only_web_and_fun_tools_exist(tmp_path):
     brain, _, _ = make(tmp_path, [])
     names = set(brain.tools.tools)

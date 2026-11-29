@@ -7,7 +7,7 @@ on:
   push:
     branches: [main, design/omar-character-refresh, feature/scoped-local-access]
   pull_request:
-    branches: [main]
+    branches: [main, design/omar-character-refresh]
 
 jobs:
   agent-tests:

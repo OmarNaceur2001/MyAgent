@@ -19,7 +19,7 @@ Keep the three in sync when adding an event.
 
 | type | payload | when |
 |---|---|---|
-| `hello` | `{ version, features: { timer, router, voice, tts, llm, vision, computer } }` | on connect; `features` says honestly what works right now (e.g. `llm` is false if Ollama isn't running) |
+| `hello` | `{ version, features: { timer, router, context, voice, tts, llm, vision, computer } }` | on connect; `features` says honestly what works right now (e.g. `llm` is false if Ollama isn't running) |
 | `agent.status` | `{ state, detail? }` | state = `idle` `listening` `thinking` `working` `speaking` `waiting_confirmation` `error` |
 | `agent.transcript` | `{ text, final }` | what the user said or typed |
 | `agent.message` | `{ text, tone? }` | something MyAgent says; tone = `neutral` `happy` `confused` `sad` |
@@ -47,6 +47,8 @@ Keep the three in sync when adding an event.
   "cycle": 2, "cycles_before_long": 4
 }
 ```
+The `context` feature reports whether foreground app/window metadata is supported on this OS. On Windows it reads only the active process name and window title when a natural-language request is sent; it does not capture screenshots, page text, form fields, messages, cookies, or credentials. Page contents and visual screen understanding remain separate capabilities and are not implemented in this first context step.
+
 The agent does **not** send a tick every second. The UI counts down locally from
 `ends_at` (wall clock, ms) while running, and shows `remaining_s` while paused.
 
