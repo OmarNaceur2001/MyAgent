@@ -33,9 +33,9 @@ def test_windows_launch_resolves_office_install_path_when_shell_open_fails():
 
 
 def test_missing_windows_app_returns_a_clear_message():
-    with __import__("pytest").raises(SafetyError, match="couldn.t find Excel"):
+    with __import__("pytest").raises(SafetyError, match="couldn.t find Notepad"):
         launch_allowed_app(
-            "excel",
+            "notepad",
             system="Windows",
             startfile=lambda _target: (_ for _ in ()).throw(OSError("missing")),
             which=lambda _name: None,
