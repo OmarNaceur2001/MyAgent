@@ -1,0 +1,387 @@
+# Live Engine Integration Plan
+
+## Scope and constraints
+
+This plan adds Gemini Live as an optional conversation engine while preserving the
+current local Whisper -> Ollama -> Piper pipeline as the default. It is based on:
+
+- `docs/main/skills/gemini-live-api-dev.md`
+- the Mark-LVII reference in `../Mark-LVII-extracted/Mark-LVII-main`
+- this repository's `agent/myagent_agent/voice.py`, `tools.py`, `brain.py`,
+  `server.py`, `events.py`, `config.py`, and `providers.py`
+
+This plan uses **Gemini 3.8 Live semantics only**:
+
+- the configured model is `gemini-3.8-live` (legacy 3.8 Live protocol names and
+  behavior are retained);
+- no `thinking_level`, `thinking_config`, or `thinking_budget`;
+- no affective-dialog configuration;
+- input and output audio transcription are enabled;
+- Gemini owns real-time streaming audio, barge-in, server VAD, model audio
+  output, and Live tool calls;
+- Gemini 4-only fields such as `interaction_status` are not required in this
+  plan.
+
+No implementation is part of this document.
+
+## 1. Engine interface
+
+### Existing pipeline
+
+The existing pipeline has no shared Engine abstraction: `server.py` owns
+`Voice`, `Brain`, and `OllamaLLM`, and `Voice` separately owns faster-Whisper
+and Piper.
+
+The implementation phase should add a small engine layer without moving the
+existing safety or confirmation logic out of `Toolbox`, `Brain`, or
+`ConfirmationBroker`.
+
+```python
+class Engine(Protocol):
+    caps: dict
+
+    async def start(self) -> None: ...
+    async def stop(self) -> None: ...
+    async def send_audio(self, pcm16k_mono: bytes) -> None: ...
+    async def send_text(self, text: str) -> None: ...
+    async def send_tool_result(
+        self,
+        *,
+        call_id: str,
+        name: str,
+        result: str,
+        ok: bool,
+    ) -> None: ...
+    async def interrupt(self) -> None: ...
+    def receive(self) -> AsyncIterator[EngineEvent]: ...
+```
+
+The protocol should return engine-neutral events:
+
+- `EngineEvent.audio(pcm24k_mono)`
+- `EngineEvent.input_transcript(text, final)`
+- `EngineEvent.output_transcript(text, final)`
+- `EngineEvent.interrupted()`
+- `EngineEvent.tool_call(call_id, name, arguments, behavior)`
+- `EngineEvent.turn_complete()`
+- `EngineEvent.error(message)`
+
+This matches the Mark-LVII reference pattern, where the app receives a stable
+event stream instead of SDK objects. Keep the existing UI-facing JSON event
+builder separate from `EngineEvent`; the adapter translates one into the other.
+
+### PipelineEngine
+
+Wrap the current implementation rather than rewriting it:
+
+- `start()` initializes the existing `Voice`/wake listener and does not eagerly
+  replace Whisper or Piper;
+- `send_audio()` feeds the existing push-to-talk/follow-up recording path;
+- `send_text()` calls `handle_say()` or its equivalent and does not call Ollama
+  a second time;
+- `receive()` normalizes existing voice and brain callbacks into
+  `EngineEvent`;
+- `send_tool_result()` is not needed by the pipeline's tool loop, but the method
+  must exist for protocol parity;
+- `interrupt()` stops Piper playback and, for pipeline mode, clears only audio
+  because it cannot barge into server-side generation.
+
+`caps` for pipeline mode should report:
+
+```python
+{
+    "audio_in": True,
+    "audio_out": True,
+    "barge_in": False,
+    "native_tools": True,
+    "non_blocking_tools": False,
+    "input_transcription": True,
+    "output_transcription": True,
+}
+```
+
+Native tools remain Ollama/OpenAI-compatible tool-call data. There is no Gemini
+behavior field in pipeline mode.
+
+### GeminiLiveEngine
+
+Add `agent/myagent_agent/gemini_live.py` with one lifecycle-managed SDK session.
+It should:
+
+1. create a `google.genai` client with `http_options={"api_version":"v1beta"}`;
+2. connect to `settings.gemini_live_model` with `response_modalities=["AUDIO"]`;
+3. enable:
+
+   ```python
+   input_audio_transcription=types.AudioTranscriptionConfig()
+   output_audio_transcription=types.AudioTranscriptionConfig()
+   ```
+
+4. use the current 16 kHz mono PCM microphone format;
+5. send audio with `send_realtime_input(audio=types.Blob(...))`;
+6. send text with `send_realtime_input(text=...)`;
+7. receive audio, input/output transcription, interruption, turn completion,
+   and function-call parts;
+8. process every model-turn part in an event before mutating playback state;
+9. clear/stop playback on `interrupted=True`;
+10. expose a close and reconnection lifecycle.
+
+Do not set `thinking_level`, `thinking_config`, `thinking_budget`, or affective
+dialog fields. Do not enable the Gemini Live translate model or use
+`gemini-3.5-transcribe-live` as the conversation engine.
+
+The session system instruction should be assembled once from the same
+`SYSTEM_PROMPT` and resource/computer-control context used by `Brain`, so
+pipeline and Gemini modes receive the same operating rules. Gemini function
+declarations should come from `Toolbox.schemas()` and dynamic computer-control
+gating, not a separate hard-coded tool list.
+
+## 2. Registry-to-Gemini tool mapping
+
+`Toolbox.tools` is the source of truth. `Toolbox.schemas()` currently filters
+computer tools and returns OpenAI-compatible wrappers:
+
+```json
+{
+  "type": "function",
+  "function": {
+    "name": "...",
+    "description": "...",
+    "parameters": {"type": "object", "...": "..."}
+  }
+}
+```
+
+The adapter should transform each enabled `Tool` to one Gemini declaration:
+
+```python
+types.FunctionDeclaration(
+    name=tool.name,
+    description=tool.description,
+    parameters=tool.parameters,
+    behavior=behavior,
+)
+```
+
+Keep JSON Schema object shape, required fields, enums, and descriptions. Do not
+rename or duplicate tool names. Rebuild declarations when computer-control mode
+changes or resources are updated, using Live session context/tool updates if the
+SDK supports them; otherwise reconnect once with the rebuilt system instruction
+and declaration set.
+
+### Behavior policy
+
+For 3.8 Live, `behavior="BLOCKING"` means the function call should hold the
+model turn until MyAgent sends a function response. `behavior="NON_BLOCKING"`
+allows MyAgent to execute asynchronously and lets the model continue/finish
+other live content while it waits.
+
+Use `BLOCKING` for correctness-sensitive operations:
+
+| Tool class | Behavior | Reason |
+|---|---|---|
+| `write_file`, `delete_file` | `BLOCKING` | confirmation and exact result determine the next spoken sentence |
+| Computer-control mutation tools: `ui_click`, `ui_set_text`, `click`, `move_mouse`, `drag`, `scroll`, `type_text`, `press_key`, `hotkey`, `launch_application`, `close_window`, `write_clipboard` | `BLOCKING` | policy gating and post-action result must be awaited |
+| `confirm`/dynamic-precheck tools | `BLOCKING` | no unverified success claim while confirmation is pending |
+| `focus_window` | `BLOCKING` | subsequent tool calls depend on which window is active |
+
+Use `NON_BLOCKING` only for short, read-only, or low-risk operations that do not
+make later calls depend on their result:
+
+| Tool class | Behavior | Reason |
+|---|---|---|
+| `computer_status`, `list_windows`, `inspect_window`, `read_clipboard`, `screenshot`, `wait` | `NON_BLOCKING` | observation or short status work can run while audio continues |
+| `list_folder`, `read_file` | `NON_BLOCKING` | read-only within enforced grants |
+| `web_search`, `open_website`, `play_youtube`, `open_app`, `start_game`, `start_timer`, `start_pomodoro` | `NON_BLOCKING` | quick actions, but return an explicit success/failure result |
+
+The default for an unknown future tool is `BLOCKING`. It is safer to hold a turn
+than to let Gemini claim an action succeeded before MyAgent has checked the
+result. Computer tools remain hidden unless `computer_control` is enabled.
+
+### Function-call dispatch
+
+For a Live `tool_call`:
+
+1. normalize SDK function calls to `EngineEvent.tool_call`;
+2. validate the name against the currently enabled `Toolbox.tools`;
+3. run the existing `Tool._precheck`/confirmation path. Do not bypass
+   `SafetyError`, resource permissions, or `ConfirmationBroker`;
+4. emit existing `agent.step` and `agent.status` events;
+5. execute the existing `Tool.handler`;
+6. convert the string result and success state to Gemini
+   `function_response` entries with matching call ID and name;
+7. call `send_tool_result()` and continue waiting on `receive()`;
+8. emit `live.tool_result` and existing `agent.done`/`agent.message` events
+   only after the result is known.
+
+For multiple calls in one Live turn, answer each call with its own
+`call_id`; for `BLOCKING` calls, wait for the user confirmation or tool
+completion before sending a function response. For `NON_BLOCKING` calls,
+MyAgent may execute in a task and send the response later. The receive loop
+must remain active while tasks run.
+
+Do not start `Brain.run()` for Live function calls. Doing so would create a
+second Ollama round trip and a second tool scheduler. Gemini owns the turn;
+`Brain` remains the pipeline engine's scheduler.
+
+## 3. WebSocket/UI events
+
+Keep existing events such as `agent.status`, `agent.transcript`,
+`agent.message`, `agent.step`, `agent.confirm`, `agent.done`, and
+`computer.state` unchanged. Update the three source-of-truth locations:
+`app/docs/events.md`, `app/src/lib/events.ts`, and
+`agent/myagent_agent/events.py`.
+
+Add:
+
+| type | payload | when |
+|---|---|---|
+| `engine.state` | `{ engine, state, detail? }` | engine selected, session connecting/ready/reconnecting/closed/failed |
+| `live.input_transcript` | `{ text, final }` | Gemini input audio transcription updates |
+| `live.output_transcript` | `{ text, final }` | Gemini output audio transcription updates |
+| `live.interrupted` | `{}` | Gemini says current output was interrupted; UI clears playback/animation immediately |
+| `live.turn_complete` | `{}` | Gemini turn complete is received |
+| `live.tool_call` | `{ call_id, name, behavior, title }` | Gemini issued a function call |
+| `live.tool_result` | `{ call_id, name, ok, summary }` | local tool result was sent back to Gemini |
+| `live.reconnected` | `{ resume_token_used }` | Live session resumed or re-established |
+
+TypeScript and Python payload types must match exactly. These events are
+additive; unknown event types remain ignored by current clients. Do not send
+raw PCM or Gemini SDK objects over WebSocket.
+
+Existing `agent.status="speaking"` should come from the first Live output audio
+chunk or output-transcript update; `idle` should follow `turn_complete` or
+interruption. Existing `agent.status="listening"` should remain based on local
+push-to-talk/wake state, while server-VAD live sessions may add
+`live.input_transcript` without changing the UI state until a final transcript.
+
+The UI may expose engine selection and show a degraded feature state through
+the existing `hello.features` object. Add `engine` and `gemini_live` fields
+there only after updating both `Features` definitions and the handshake tests.
+
+## 4. Configuration and environment
+
+Add settings in `agent/myagent_agent/config.py`:
+
+| variable | default | purpose |
+|---|---|---|
+| `MYAGENT_VOICE_ENGINE` | `pipeline` | selects `pipeline` or `gemini_live` |
+| `MYAGENT_GEMINI_LIVE_MODEL` | `gemini-3.8-live` | configurable Gemini Live model; 3.8 semantics remain in code |
+| `MYAGENT_GEMINI_API_KEY` | empty | preferred app-specific API key |
+| `GEMINI_API_KEY` | empty | SDK fallback key |
+| `MYAGENT_GEMINI_LIVE_VOICE` | provider/model default | optional prebuilt voice name |
+| `MYAGENT_GEMINI_LIVE_RESUME` | `true` | enable 3.8-supported session resumption when available |
+
+Keep legacy environment aliases where needed. Do not add a default switch to
+Gemini: `pipeline` remains the default until Live is deliberately selected.
+The `.env.example` file should document every variable and mark API keys as
+secret. No API key is sent to the Electron renderer or WebSocket client.
+
+Recommended startup factory:
+
+```python
+if settings.voice_engine == "gemini_live":
+    engine = GeminiLiveEngine(settings)
+else:
+    engine = PipelineEngine(...)
+```
+
+Both engines receive the same `Toolbox`, emit callback, and voice preference
+objects. The server exposes which engine is active in `hello.features` and
+`engine.state`, and changes require a reconnection/restart rather than silently
+mixing two audio/LLM paths.
+
+## 5. Step-by-step implementation plan
+
+1. Add engine-neutral dataclasses/protocol and event helpers in a small module,
+   using the Mark-LVII naming but keeping MyAgent's `AsyncIterator` and callback
+   conventions.
+2. Wrap `Voice`, `OllamaLLM`, and Piper in `PipelineEngine`. Add focused tests
+   with fake ears, mouth, and LLM. Verify existing voice, wake, and Brain
+   behavior remains unchanged.
+3. Add `GeminiLiveEngine` behind a lazy google-genai import. Initialize
+   `v1beta`, set `gemini-3.8-live`, request both transcription configs, and
+   configure only response audio. Never include 4 Live-only fields.
+4. Implement send/receive adapters: 16 kHz mono float-to-PCM conversion, 24 kHz
+   server audio queue, output transcript, input transcript, interruption,
+   turn-complete, and resumption updates.
+5. Implement the `Toolbox.schemas()` to Gemini declaration converter. Use
+   `Tool.parameters` directly, filtering computer tools by `computer_enabled()`,
+   and assign behavior using the policy table.
+6. Add Live tool-call dispatch to the server loop. Reuse `Tool._precheck`,
+   confirmation, resource policy, `ComputerService`, and `ActionLog`; send
+   matching function responses for every call.
+7. Add async `NON_BLOCKING` task tracking and synchronous `BLOCKING` awaiting.
+   Cancel pending tasks on engine close, agent cancel, or emergency stop.
+8. Add the engine and Live WebSocket events to Python and TypeScript event
+   contracts and update the UI store only enough to show state/transcripts.
+9. Add config settings, `.env.example` entries, startup validation, and
+   availability checks. Gemini mode must fail clearly when the key or package
+   is missing instead of falling back silently.
+10. Add reconnection and session-resumption handling. Rebuild tool declarations
+    after permission changes or computer-mode changes, and reject stale
+    function-call IDs after reconnect.
+11. Run targeted tests, then the existing voice/brain/server test suite.
+
+## Tests
+
+### Unit tests
+
+- Pipeline Engine: fake Whisper/Ollama/Piper emits the same text/audio/transcript
+  events and can interrupt/close cleanly.
+- Gemini client setup: verifies `v1beta`, model default
+  `gemini-3.8-live`, response modality, input transcription config, output
+  transcription config, and absence of `thinking_level`/affective fields.
+- Config: `pipeline` remains the default; model/env overrides work; Gemini key
+  is not exposed in `hello` or logged.
+- Audio conversion: float32 16 kHz to signed 16-bit little-endian mono and
+  receive 24 kHz PCM chunks unchanged.
+- Receive adapter: one SDK event containing audio, input transcript, output
+  transcript, and turn complete is processed completely rather than stopping
+  after the first part.
+- Interruption: output queue, Piper-equivalent playback task, and
+  `live.interrupted` are cleared.
+- Tool conversion: OpenAI wrapper becomes one Gemini declaration with exact
+  name, description, JSON Schema, and behavior.
+- Behavior policy: confirm/risk/computer mutation tools are `BLOCKING`;
+  read-only tools are `NON_BLOCKING`; unknown tools default `BLOCKING`.
+- Computer gating: hidden tools are absent when control is off and restored
+  when enabled.
+- Tool dispatch: call ID/name/args round-trip, unknown calls fail safely,
+  confirmation waits, success/failure responses match call ID.
+- Multiple tool calls: every call receives a result before Gemini continuation;
+  stale calls after cancel/reconnect are rejected.
+- Permission changes: declarations and system prompt reflect new folder grants.
+- WebSocket contract: new event builders exist in Python and match TypeScript
+  unions; raw SDK/audio objects are never serialized.
+
+### Integration tests
+
+- Start `pipeline` and complete a typed request using fake Ollama; verify existing
+  `agent.status`, `agent.message`, `agent.step`, and `agent.done` events.
+- Start `gemini_live` with a fake Live SDK session and stream text/audio; verify
+  input/output transcriptions and audio events.
+- Trigger Gemini `tool_call`, execute a safe fake tool, and verify
+  `send_tool_result()` receives the matching ID and result.
+- Trigger Gemini `tool_call` for `write_file`, verify `agent.confirm`, approval
+  via `confirm.reply`, and `live.tool_result`.
+- Trigger an interruption while Gemini audio is queued; verify playback clearing
+  and no stale tool/audio event after the interruption.
+- Reconnect with and without a resumable handle; verify stale session state is
+  not reused and tools remain synchronized.
+- Emergency stop and agent cancel; verify pending tasks are cancelled and
+  function responses are not sent after cancellation.
+
+### Acceptance criteria
+
+- Pipeline mode passes the existing voice/Brain/server suite unchanged apart
+  from added factory wiring.
+- Gemini mode can stream 16 kHz microphone audio and deliver 24 kHz PCM playback.
+- Input and output transcription are present and enabled in Live setup.
+- Gemini tool declarations are derived exclusively from `Toolbox`, and unknown
+  tool names are refused.
+- Confirmation, resource, computer-policy, and emergency-stop rules are as strict
+  in Live mode as in pipeline mode.
+- `BLOCKING` and `NON_BLOCKING` declarations match the policy table.
+- No 4 Live `thinking_level`, affective-dialog, or background reasoning field is
+  configured.
