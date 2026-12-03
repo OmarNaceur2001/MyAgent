@@ -454,27 +454,73 @@ class WindowsBackend(PyAutoGuiBackend):
             super().type_text(text)
 
     # --- launching by name, like picking from the Start menu
+    _start_apps_cache: tuple[float, list[tuple[str, str]]] | None = None
+
+    @staticmethod
+    def parse_start_apps(raw: str) -> list[tuple[str, str]]:
+        """Parse `Get-StartApps | ConvertTo-Json` output into (display name, AppID) pairs."""
+        import json
+
+        raw = raw.strip().lstrip("\ufeff")
+        if not raw:
+            return []
+        data = json.loads(raw)
+        if isinstance(data, dict):  # PowerShell emits a bare object when there is exactly one app
+            data = [data]
+        return [(str(d["Name"]), str(d["AppID"])) for d in data if isinstance(d, dict) and d.get("Name") and d.get("AppID")]
+
+    def _start_apps(self) -> list[tuple[str, str]]:
+        """Every app in the Start menu, including Microsoft Store apps (Notepad, Calculator, ...)."""
+        import time
+
+        cached = WindowsBackend._start_apps_cache
+        if cached and time.time() - cached[0] < 300:
+            return cached[1]
+        apps: list[tuple[str, str]] = []
+        try:
+            script = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+                      "Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress")
+            out = subprocess.run(  # fixed command: nothing the user or the model typed is ever put in it
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                capture_output=True, timeout=20, creationflags=0x08000000,  # CREATE_NO_WINDOW
+            )
+            apps = self.parse_start_apps(out.stdout.decode("utf-8", errors="replace"))
+        except Exception:
+            apps = []
+        WindowsBackend._start_apps_cache = (time.time(), apps)
+        return apps
+
+    @staticmethod
+    def _score(wanted: str, candidate: str) -> int:
+        stem = re.sub(r"[^\w ]", "", candidate.lower()).strip()
+        if stem == wanted:
+            return 100
+        if wanted in stem or all(t in stem for t in wanted.split()):
+            return 50 - len(stem)
+        return -1
+
     def find_app(self, name: str) -> AppMatch | None:
-        wanted = re.sub(r"[^a-z0-9 ]", "", name.lower()).strip()
+        wanted = re.sub(r"[^\w ]", "", name.lower()).strip()
         if not wanted:
             return None
+        best: tuple[int, AppMatch] | None = None
+        for app_name, app_id in self._start_apps():
+            score = self._score(wanted, app_name)
+            if score >= 0 and (best is None or score > best[0]):
+                best = (score, AppMatch(app_name, "shell:AppsFolder\\" + app_id))
+        if best:
+            return best[1]
+        # Fallback: classic Start-menu shortcuts.
         roots = [Path(os.environ.get(v, "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
                  for v in ("ProgramData", "APPDATA")]
-        best: tuple[int, Path] | None = None
         for root in roots:
             if not root.is_dir():
                 continue
             for link in root.rglob("*.lnk"):
-                stem = re.sub(r"[^a-z0-9 ]", "", link.stem.lower()).strip()
-                if stem == wanted:
-                    score = 100
-                elif wanted in stem or all(t in stem for t in wanted.split()):
-                    score = 50 - len(stem)
-                else:
-                    continue
-                if best is None or score > best[0]:
-                    best = (score, link)
-        return AppMatch(best[1].stem, str(best[1])) if best else None
+                score = self._score(wanted, link.stem)
+                if score >= 0 and (best is None or score > best[0]):
+                    best = (score, AppMatch(link.stem, str(link)))
+        return best[1] if best else None
 
     def launch(self, match: AppMatch) -> None:
         os.startfile(match.target)  # type: ignore[attr-defined]  # opens the shortcut as a click in the Start menu would

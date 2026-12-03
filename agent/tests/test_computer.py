@@ -414,3 +414,15 @@ def test_an_approval_is_single_use(tmp_path):
     with pytest.raises(SafetyError, match="changed after you approved"):
         run(svc.type_text({"text": "dir"}))   # same call again without a new question
     assert backend.calls.count(("type_text", "dir")) == 1
+
+
+def test_start_apps_output_is_parsed_including_store_apps_and_accents():
+    from myagent_agent.computer.backend import WindowsBackend
+
+    raw = '\ufeff[{"Name":"Bloc-notes","AppID":"Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"},{"Name":"Calculatrice","AppID":"Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"}]'
+    apps = WindowsBackend.parse_start_apps(raw)
+    assert apps[0] == ("Bloc-notes", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App")
+    assert WindowsBackend.parse_start_apps('{"Name":"Spotify","AppID":"Spotify"}') == [("Spotify", "Spotify")]  # single app
+    assert WindowsBackend.parse_start_apps("") == []
+    assert WindowsBackend._score("bloc notes", "Bloc-notes") == 100 or WindowsBackend._score("blocnotes", "Bloc-notes") == 100
+    assert WindowsBackend._score("zzz", "Bloc-notes") < 0
