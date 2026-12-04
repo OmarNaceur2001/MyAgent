@@ -33,11 +33,12 @@ Keep the three in sync when adding an event.
 | `timer.done` | `{ kind, label, next_kind? }` | a timer/phase finished |
 | `stats` | `{ focus_minutes_today, sessions_today, coins }` | on connect and after a focus session |
 | `agent.wake` | `{}` | MyAgent heard “Hey MyAgent” |
-| `prefs` | `{ wake_word, speak_replies }` | on connect and after a change |
+| `prefs` | `{ wake_word, speak_replies, voice_engine }` | on connect and after a change; `voice_engine` is `local` (default) or `gemini_live` |
 | `resource.permissions` | `{ grants: [{ path, read, write }] }` | on connect and after folder-permission changes |
 | `game.open` | `{ game }` | open a game on MyAgent's stage: `tictactoe` `rps` `memory` |
 | `music.playing` | `{ title, query }` | a song was opened on YouTube (MyAgent dances for a bit) |
 | `error` | `{ message }` | a command failed |
+| `engine.status` | `{ engine, state, data_shared, model?, reason? }` | local/Gemini engine selection, fallback, or closure. `data_shared: true` means a Gemini Live session is open and conversation text is sent to Google; `false` means it is not. Fallback reasons include `no_key`, `rejected_key`, `unknown_model`, `quota`, and `network`. |
 
 `Timer`:
 ```json

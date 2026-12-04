@@ -30,3 +30,21 @@ def message(text: str, tone: Tone = "neutral") -> dict[str, Any]:
 
 def error(text: str) -> dict[str, Any]:
     return event("error", message=text)
+
+
+def engine_status(
+    engine: Literal["local", "gemini_live"],
+    state: Literal["local", "connecting", "connected", "fallback", "closed"],
+    *,
+    data_shared: bool,
+    model: str | None = None,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    return event(
+        "engine.status",
+        engine=engine,
+        state=state,
+        data_shared=data_shared,
+        model=model,
+        reason=reason,
+    )

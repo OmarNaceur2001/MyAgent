@@ -72,11 +72,25 @@ export type AgentEvent =
   | { type: "resource.permissions"; payload: { grants: ResourceGrant[] } }
   | { type: "computer.state"; payload: ComputerState }
   | { type: "music.playing"; payload: { title: string; query: string } }
-  | { type: "error"; payload: { message: string } };
+  | { type: "error"; payload: { message: string } }
+  | {
+      type: "engine.status";
+      payload: {
+        engine: "local" | "gemini_live";
+        state: "local" | "connecting" | "connected" | "fallback" | "closed";
+        data_shared: boolean;
+        model?: string | null;
+        reason?: string | null;
+      };
+    };
 
 export type GameId = "tictactoe" | "rps" | "memory";
 
-export type Prefs = { wake_word: boolean; speak_replies: boolean };
+export type Prefs = {
+  wake_word: boolean;
+  speak_replies: boolean;
+  voice_engine: "local" | "gemini_live";
+};
 export type ResourceGrant = { path: string; read: boolean; write: boolean };
 
 export type CommandName =

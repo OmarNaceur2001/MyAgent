@@ -8,7 +8,14 @@ from pathlib import Path
 
 log = logging.getLogger("myagent.prefs")
 
-DEFAULTS = {"wake_word": True, "speak_replies": True}
+DEFAULTS = {"wake_word": True, "speak_replies": True, "voice_engine": "local"}
+VOICE_ENGINES = {"local", "gemini_live"}
+
+
+def _valid_value(key: str, value) -> bool:
+    if key == "voice_engine":
+        return isinstance(value, str) and value in VOICE_ENGINES
+    return key in DEFAULTS and isinstance(value, type(DEFAULTS[key]))
 
 
 class Prefs:
@@ -17,12 +24,12 @@ class Prefs:
         self.values = dict(DEFAULTS)
         try:
             saved = json.loads(path.read_text(encoding="utf-8"))
-            self.values.update({k: v for k, v in saved.items() if k in DEFAULTS and isinstance(v, type(DEFAULTS[k]))})
+            self.values.update({k: v for k, v in saved.items() if _valid_value(k, v)})
         except (OSError, json.JSONDecodeError):
             pass
 
     def set(self, key: str, value) -> bool:
-        if key not in DEFAULTS or not isinstance(value, type(DEFAULTS[key])):
+        if not _valid_value(key, value):
             return False
         self.values[key] = value
         try:

@@ -316,7 +316,7 @@ def test_prefs_persist(tmp_path):
     from myagent_agent.prefs import Prefs
 
     p = Prefs(tmp_path / "prefs.json")
-    assert p.values == {"wake_word": True, "speak_replies": True}
+    assert p.values == {"wake_word": True, "speak_replies": True, "voice_engine": "local"}
     assert p.set("wake_word", False)
     assert not p.set("wake_word", "nope") and not p.set("unknown", True)
     assert Prefs(tmp_path / "prefs.json").values["wake_word"] is False

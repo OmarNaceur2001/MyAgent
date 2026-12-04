@@ -20,6 +20,7 @@ from .gemini_live_support import (
 
 Emit = Callable[[dict[str, Any]], Awaitable[None] | None]
 AudioOutput = Callable[[bytes], Awaitable[None] | None]
+Unavailable = Callable[[str], Awaitable[None] | None]
 
 
 class GeminiLiveEngine:
@@ -47,12 +48,15 @@ class GeminiLiveEngine:
         model: str | None = None,
         client_factory: Callable[..., Any] | None = None,
         types_module: Any = None,
+        on_unavailable: Unavailable | None = None,
     ) -> None:
         self.emit = emit or (lambda _event: None)
         self.on_audio = on_audio or (lambda _pcm: None)
         self.selected = selected
+        self.on_unavailable = on_unavailable
         self.model = model or os.environ.get("MYAGENT_GEMINI_LIVE_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
         self.available = False
+        self.unavailable_reason: str | None = None
 
         self._client_factory = client_factory
         self._types = types_module
@@ -66,6 +70,7 @@ class GeminiLiveEngine:
         self._last_status: str | None = None
         self._closed = False
         self._stopping = False
+        self._unavailable_notified = False
 
     @property
     def resumption_handle(self) -> str | None:
@@ -78,6 +83,7 @@ class GeminiLiveEngine:
 
         api_key = api_key_from_environment()
         if not api_key:
+            self.unavailable_reason = "no_key"
             await self._report_message(
                 "Error: GEMINI_API_KEY is missing from the environment and repository .env."
             )
@@ -85,6 +91,8 @@ class GeminiLiveEngine:
 
         await self._close_transport()
         self._stopping = False
+        self._unavailable_notified = False
+        self.unavailable_reason = None
         try:
             if self._types is None or self._client_factory is None:
                 from google import genai
@@ -119,6 +127,7 @@ class GeminiLiveEngine:
             return
 
         self.available = True
+        self.unavailable_reason = None
         self._output_transcript.clear()
         await self._set_status("listening")
         self._receiver_task = asyncio.create_task(self._receive_loop())
@@ -295,14 +304,33 @@ class GeminiLiveEngine:
         await self._emit(events.status(state))
 
     async def _report_failure(self, error: BaseException) -> None:
+        was_available = self.available
         self.available = False
+        from .gemini_live_support import classify_live_error
+
+        classification = classify_live_error(error)
+        self.unavailable_reason = {
+            "key_rejected": "rejected_key",
+            "unknown_model": "unknown_model",
+            "quota": "quota",
+            "network": "network",
+            "request": "unavailable",
+        }[classification]
         await self._report_message(error_message(error))
+        if was_available:
+            await self._notify_unavailable()
 
     async def _report_message(self, message: str) -> None:
         self.available = False
         await self._emit(events.error(message))
         self._publish(EngineEvent(kind="error", text=message, ok=False))
         await self._set_status("error")
+
+    async def _notify_unavailable(self) -> None:
+        if self._unavailable_notified or self.on_unavailable is None:
+            return
+        self._unavailable_notified = True
+        await self._call(self.on_unavailable, self.unavailable_reason or "unavailable")
 
     async def _emit(self, event: dict[str, Any]) -> None:
         await self._call(self.emit, event)

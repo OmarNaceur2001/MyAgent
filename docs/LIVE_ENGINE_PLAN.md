@@ -142,11 +142,10 @@ event types:
 - classified failures use the existing `error` event;
 - PCM output is delivered to the engine's audio callback, not over WebSocket.
 
-Two events would improve later UI integration but are intentionally deferred:
-`live.interrupted` would let the UI clear queued playback immediately, and
-`engine.state` would expose Live availability/reconnection state so the UI or
-caller can present local-engine fallback explicitly. Until those are added,
-callers use the engine's `available` property and `EngineEvent(kind="interrupted")`.
+The additive `engine.status` event is defined in phase 3b to expose selection,
+fallback, closure, and whether a Gemini session is sharing conversation text.
+`live.interrupted` remains deferred; callers can use
+`EngineEvent(kind="interrupted")` until a dedicated UI event is implemented.
 
 The session system instruction should be assembled once from the same
 `SYSTEM_PROMPT` and resource/computer-control context used by `Brain`, so

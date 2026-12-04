@@ -36,6 +36,8 @@ from .tools import Toolbox
 from .voice import Voice
 from .web_security import AGENT_SUBPROTOCOL, is_valid_agent_session
 from .engine import PipelineEngine
+from .gemini_live import GeminiLiveEngine
+from .gemini_live_support import api_key_from_environment
 
 log = logging.getLogger("myagent")
 
@@ -97,6 +99,10 @@ voice = Voice(emit=hub.broadcast, on_text=lambda text: handle_say(text, spoken=T
               is_busy=lambda: brain.busy, user_name=settings.user_name)
 engine = PipelineEngine(llm=llm, voice=voice, brain=brain,
                         on_text=lambda text: handle_say(text, spoken=True))
+local_engine = engine
+engine_name = "local"
+local_engine_started = False
+engine_status = events.engine_status("local", "local", data_shared=False)
 prefs = Prefs(DATA_DIR / "prefs.json")
 voice.wake_enabled = prefs.values["wake_word"]
 voice.speak_replies = prefs.values["speak_replies"]
@@ -104,6 +110,138 @@ voice.speak_replies = prefs.values["speak_replies"]
 
 def prefs_event() -> dict:
     return events.event("prefs", **prefs.values)
+
+
+async def emit_live(evt: dict) -> None:
+    """Deliver Gemini events to clients without routing output to local Piper."""
+    await hub.broadcast(evt)
+
+
+async def publish_engine_status(
+    selected_engine: str,
+    state: str,
+    *,
+    data_shared: bool,
+    model: str | None = None,
+    reason: str | None = None,
+) -> None:
+    global engine_status
+    engine_status = events.engine_status(
+        selected_engine, state, data_shared=data_shared, model=model, reason=reason,
+    )
+    await hub.broadcast(engine_status)
+
+
+async def _pause_local_voice() -> None:
+    voice.set_wake(False)
+    if voice._watch and not voice._watch.done():
+        voice._watch.cancel()
+        await asyncio.gather(voice._watch, return_exceptions=True)
+    if voice.ears and voice.ears.recording:
+        await asyncio.to_thread(voice.ears.stop)
+    voice.conversation = False
+    voice.stop_speaking()
+
+
+def _fallback_message(reason: str) -> str:
+    return {
+        "no_key": "Gemini Live is unavailable: GEMINI_API_KEY is missing; staying on the local engine.",
+        "rejected_key": "Gemini Live rejected the API key; staying on the local engine.",
+        "quota": "Gemini Live quota is exhausted; staying on the local engine.",
+        "network": "Gemini Live could not connect to the network; staying on the local engine.",
+        "unknown_model": "The configured Gemini Live model is unavailable; staying on the local engine.",
+        "unavailable": "Gemini Live is unavailable; staying on the local engine.",
+    }.get(reason, "Gemini Live is unavailable; staying on the local engine.")
+
+
+async def _activate_local(*, fallback_reason: str | None = None) -> None:
+    global engine, engine_name, local_engine_started
+    engine = local_engine
+    engine_name = "local"
+    voice.wake_enabled = bool(prefs.values["wake_word"])
+    voice.speak_replies = bool(prefs.values["speak_replies"])
+    if not local_engine_started:
+        await local_engine.start()
+        local_engine_started = True
+    else:
+        voice.set_wake(voice.wake_enabled)
+    state = "fallback" if fallback_reason else "local"
+    await publish_engine_status(
+        "local", state, data_shared=False, reason=fallback_reason,
+    )
+    if fallback_reason:
+        await hub.broadcast(events.status("idle"))
+        await hub.broadcast(events.error(_fallback_message(fallback_reason)))
+
+
+async def select_voice_engine(selection: str) -> None:
+    """Select the configured engine, explicitly reporting every fallback."""
+    global engine, engine_name
+    if selection not in {"local", "gemini_live"}:
+        await hub.broadcast(events.error("Unknown voice engine. Choose local or gemini_live."))
+        return
+
+    if selection == "local":
+        if engine_name == "gemini_live":
+            current = engine
+            await current.stop()
+            await publish_engine_status(
+                "gemini_live", "closed", data_shared=False,
+                model=getattr(current, "model", None),
+            )
+        await _activate_local()
+        return
+
+    if engine_name == "gemini_live" and getattr(engine, "available", False):
+        return
+
+    if not api_key_from_environment():
+        if engine_name == "gemini_live":
+            current = engine
+            await current.stop()
+            await publish_engine_status(
+                "gemini_live", "closed", data_shared=False,
+                model=getattr(current, "model", None),
+            )
+        await _activate_local(fallback_reason="no_key")
+        return
+
+    if brain.busy:
+        await brain.cancel()
+    await _pause_local_voice()
+    await publish_engine_status("gemini_live", "connecting", data_shared=False)
+
+    holder: dict[str, Any] = {}
+
+    async def unavailable(reason: str) -> None:
+        failed_engine = holder.get("engine")
+        if engine is failed_engine:
+            current = engine
+            await current.stop()
+            await publish_engine_status(
+                "gemini_live", "closed", data_shared=False,
+                model=getattr(current, "model", None),
+            )
+            await _activate_local(fallback_reason=reason)
+
+    candidate = GeminiLiveEngine(
+        emit=emit_live,
+        selected=True,
+        on_unavailable=unavailable,
+    )
+    holder["engine"] = candidate
+    await candidate.start()
+    if candidate.available:
+        engine = candidate
+        engine_name = "gemini_live"
+        await publish_engine_status(
+            "gemini_live", "connected", data_shared=True, model=candidate.model,
+        )
+        return
+
+    reason = candidate.unavailable_reason or "unavailable"
+    await candidate.stop()
+    await _activate_local(fallback_reason=reason)
 
 
 def computer_state_event() -> dict:
@@ -132,11 +270,20 @@ async def lifespan(_: FastAPI):
     log.info("LLM: %s (%s) · tools: %s", getattr(llm, "model", settings.model),
              "ready" if await llm.available() else "NOT available or not configured",
              ", ".join(toolbox.tools))
-    await engine.start()
+    await select_voice_engine(prefs.values["voice_engine"])
     if voice.wake and voice.wake_enabled:
         log.info('Say "Hey MyAgent" any time (wake word on)')
     yield
-    await engine.stop()
+    if engine_name == "gemini_live":
+        current = engine
+        await current.stop()
+        await publish_engine_status(
+            "gemini_live", "closed", data_shared=False,
+            model=getattr(current, "model", None),
+        )
+        await _pause_local_voice()
+    elif local_engine_started:
+        await engine.stop()
     await timers.stop()
 
 
@@ -165,6 +312,7 @@ async def ws_endpoint(ws: WebSocket) -> None:
     await ws.send_json(prefs_event())
     await ws.send_json(resource_permissions_event())
     await ws.send_json(computer_state_event())
+    await ws.send_json(engine_status)
     await ws.send_json(events.status("working" if brain.busy else "idle"))
     try:
         while True:
@@ -210,11 +358,17 @@ async def _handle(name: str, args: dict) -> None:
     elif name in ("timer.start", "pomodoro.start", "timer.pause", "timer.resume", "timer.stop", "timer.skip"):
         await run_intent(Intent(name, args), speak=False)
     elif name == "voice.start":
+        if engine_name == "gemini_live":
+            await hub.broadcast(events.error(
+                "Voice input is not available with Gemini Live yet. Use typed messages or select the local engine."
+            ))
+            return
         problem = await voice.start_listening()
         if problem:
             await hub.broadcast(events.message(problem, tone="confused"))
     elif name == "voice.stop":
-        await voice.stop_listening()
+        if engine_name == "local":
+            await voice.stop_listening()
     elif name == "resources.list":
         await hub.broadcast(resource_permissions_event())
     elif name == "resources.grant":
@@ -256,7 +410,9 @@ async def _handle(name: str, args: dict) -> None:
         if not prefs.set(key, value):
             await hub.broadcast(events.error(f"Unknown setting: {key}"))
             return
-        if key == "wake_word":
+        if key == "voice_engine":
+            await select_voice_engine(value)
+        elif key == "wake_word":
             voice.set_wake(value)
         elif key == "speak_replies":
             voice.speak_replies = value
