@@ -17,11 +17,18 @@ const DEV_URL = "http://localhost:5173";
 const AGENT_SESSION_TOKEN = randomBytes(32).toString("hex");
 const AGENT_DIR = path.resolve(__dirname, "..", "..", "agent");
 const COMPANION = { width: 240, height: 300 };
+const PANIC_SHORTCUTS = new Set([
+  "CommandOrControl+Alt+Shift+X",
+  "CommandOrControl+Shift+Escape",
+  "CommandOrControl+Alt+Shift+P",
+  "CommandOrControl+Alt+Shift+F12",
+]);
 
 let mainWin = null;
 let companionWin = null;
 let agentProc = null;
 let quitting = false;
+let panicShortcut = null;
 
 // ---------- windows ----------
 
@@ -124,6 +131,28 @@ function isTrustedAppFrame(event) {
 
 ipcMain.on("myagent:open-main", (event) => {
   if (isTrustedAppFrame(event)) openMain();
+});
+
+function registerPanicShortcut(accelerator) {
+  if (!PANIC_SHORTCUTS.has(accelerator)) return false;
+  if (panicShortcut === accelerator) return true;
+  const registered = globalShortcut.register(accelerator, () => {
+    companionWin?.webContents.send("myagent:panic");
+  });
+  if (!registered) {
+    console.warn(`[myagent] ${accelerator} is taken; keeping the previous PANIC shortcut`);
+    return false;
+  }
+  if (panicShortcut) globalShortcut.unregister(panicShortcut);
+  panicShortcut = accelerator;
+  return registered;
+}
+
+ipcMain.on("myagent:set-panic-shortcut", (event, accelerator) => {
+  if (!isTrustedAppFrame(event)) return;
+  if (!registerPanicShortcut(accelerator)) {
+    console.warn("[myagent] PANIC shortcut was not changed; the prior shortcut remains active");
+  }
 });
 
 // Native folder selection is the only way the UI can request a new local scope.
@@ -252,11 +281,8 @@ if (!app.requestSingleInstanceLock()) {
       companionWin?.webContents.send("myagent:talk");
     });
     if (!ok) console.warn("[myagent] Ctrl+Shift+Space is taken by another app");
-    // Emergency stop for computer control, usable while another app is in front.
-    const stopOk = globalShortcut.register("CommandOrControl+Alt+Shift+X", () => {
-      companionWin?.webContents.send("myagent:stop");
-    });
-    if (!stopOk) console.warn("[myagent] Ctrl+Alt+Shift+X is taken; use the Stop button in the app instead");
+    // PANIC is usable while another app is in front.
+    registerPanicShortcut("CommandOrControl+Alt+Shift+X");
   });
   app.on("will-quit", () => globalShortcut.unregisterAll());
   app.on("before-quit", () => {

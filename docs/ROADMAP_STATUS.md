@@ -5,10 +5,15 @@ Branch: `feat/mark-integratio`
 Phase 3d validation: agent tests **226 passed, 1 skipped**; `app` typecheck
 passed; `git diff --check` passed.
 
+Phase 4 validation: agent tests **245 passed, 1 skipped**; `app` typecheck,
+`git diff --check`, and Electron JavaScript syntax checks passed.
+
 ## Current phase
 
 - [x] Phase 3d — Engine UX
-- [x] Stop at Gate 1 and present the headphones/manual test checklist; wait for `continue`
+- [x] Gate 1 passed by user instruction: `run`
+- [x] Phase 4 — Safety foundation
+- [ ] Phase 5 — Tool bridge (in progress)
 
 ## Roadmap
 
@@ -27,14 +32,15 @@ passed; `git diff --check` passed.
 
 ### Phase 4 — Safety foundation (no new powers)
 
-- [ ] Add `Outcome` statuses and state read-back helpers.
-- [ ] Add a persisted, all-off permission model and Settings → Permissions.
-- [ ] Add UI-issued, single-use, expiring, action/argument-bound confirmations.
-- [ ] Add PANIC UI/global-hotkey controls and `/panic`; stop actions and streams.
-- [ ] Defang untrusted-content markers and update system-prompt handling.
-- [ ] Add repeated-call, tool-chain, and per-minute action limits.
-- [ ] Generate capability/limit prompt text from enabled permissions.
-- [ ] Expose the action log in the UI and add a forbidden-call regression test.
+- [x] Add `Outcome` statuses and state read-back helpers; action tools default to `unverified`.
+- [x] Add persisted, all-off permissions for assistant actions and separate Gemini text/audio sharing, plus Settings → Permissions.
+- [x] Add UI-issued, single-use, expiring, action/argument-bound confirmations.
+- [x] Add PANIC UI/global-hotkey controls and authenticated `/panic`; stop actions and streams.
+- [x] Defang untrusted-content markers and update system-prompt handling.
+- [x] Add repeated-call, per-turn tool-chain cap, and per-minute action limit.
+- [x] Generate capability/limit prompt text from enabled permissions.
+- [x] Expose the action log in the UI and add a forbidden-call regression test.
+- [x] Run tests, typecheck, diff check; update docs and commit phase 4.
 
 ### Phase 5 — Tool bridge
 
@@ -104,6 +110,7 @@ passed; `git diff --check` passed.
   the initial default. Changing it while Live is selected reconnects the session.
 - The renderer receives only a key-present boolean. Current local and Gemini
   playback both use the PortAudio default output; headphones are recommended.
-- Echo cancellation/guarding remains deferred. No phase 4+ work has started.
+- Echo cancellation/guarding remains deferred. Phase 4 is complete; phase 5
+  tool dispatch has not started yet.
 - Continue to use Gemini 3.8 Live semantics; keep the local pipeline as default.
 - No migration guide was present at `docs/refs/migration.md`.

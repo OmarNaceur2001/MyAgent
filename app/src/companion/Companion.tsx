@@ -52,8 +52,8 @@ export function Companion() {
     [],
   );
 
-  // Global emergency stop: block every computer action and cancel the running task.
-  useEffect(() => desktop.onStopShortcut(() => send("computer.stop")), []);
+  // Global PANIC: stop every running action and stream, including Gemini Live.
+  useEffect(() => desktop.onPanicShortcut(() => send("panic")), []);
 
   useEffect(() => {
     document.body.classList.add("transparent");

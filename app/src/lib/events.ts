@@ -51,7 +51,7 @@ export type ComputerState = {
 export type Stats = { focus_minutes_today: number; sessions_today: number; coins: number };
 
 export type PlanStep = { id: string; title: string };
-export type StepStatus = "pending" | "running" | "done" | "failed" | "skipped";
+export type StepStatus = "pending" | "running" | "done" | "unverified" | "failed" | "skipped" | "ask" | "started";
 
 export type AgentEvent =
   | { type: "hello"; payload: { version: string; features: Features } }
@@ -60,7 +60,7 @@ export type AgentEvent =
   | { type: "agent.message"; payload: { text: string; tone?: Tone } }
   | { type: "agent.plan"; payload: { task_id: string; goal: string; steps: PlanStep[] } }
   | { type: "agent.step"; payload: { task_id: string; step_id: string; title: string; status: StepStatus; note?: string | null } }
-  | { type: "agent.confirm"; payload: { request_id: string; action: string; details: string } }
+  | { type: "agent.confirm"; payload: { request_id: string; action: string; details: string; fingerprint: string } }
   | { type: "agent.confirm_closed"; payload: { request_id: string } }
   | { type: "agent.done"; payload: { task_id: string; ok: boolean; summary: string } }
   | { type: "timer.state"; payload: { timer: Timer | null } }
@@ -70,6 +70,8 @@ export type AgentEvent =
   | { type: "agent.wake"; payload: Record<string, never> }
   | { type: "prefs"; payload: Prefs }
   | { type: "resource.permissions"; payload: { grants: ResourceGrant[] } }
+  | { type: "capability.permissions"; payload: { permissions: Record<string, boolean> } }
+  | { type: "action.log"; payload: { entries: ActionLogEntry[] } }
   | { type: "computer.state"; payload: ComputerState }
   | { type: "music.playing"; payload: { title: string; query: string } }
   | { type: "error"; payload: { message: string } }
@@ -93,9 +95,38 @@ export type Prefs = {
   speak_replies: boolean;
   voice_engine: "local" | "gemini_live";
   gemini_live_model: string;
+  panic_hotkey: string;
+  panic_active: boolean;
 };
 export type EngineStatus = Extract<AgentEvent, { type: "engine.status" }>["payload"];
 export type ResourceGrant = { path: string; read: boolean; write: boolean };
+export type ActionLogEntry = {
+  t: string;
+  tool: string;
+  args: Record<string, unknown>;
+  ok: boolean;
+  outcome: "done" | "unverified" | "failed" | "ask" | "started";
+  result: string;
+};
+export const CAPABILITY_TIERS = {
+  web_access: "T0",
+  media: "T1",
+  games: "T1",
+  timers: "T1",
+  desktop_apps: "T1",
+  local_files_read: "T0",
+  local_files_write: "T2",
+  computer_observe: "T0",
+  computer_reversible: "T1",
+  computer_confirmed: "T2",
+  screen_capture: "T0",
+  window_text: "T0",
+  camera: "T0",
+  clipboard_read: "T2",
+  gemini_text: "T2",
+  gemini_audio: "T2",
+} as const;
+export type Capability = keyof typeof CAPABILITY_TIERS;
 
 export type CommandName =
   | "say"
@@ -114,6 +145,11 @@ export type CommandName =
   | "resources.grant"
   | "resources.update"
   | "resources.revoke"
+  | "capability.permissions.list"
+  | "capability.permissions.set"
+  | "action.log.list"
+  | "panic"
+  | "panic.reset"
   | "computer.set_mode"
   | "computer.stop"
   | "computer.status"

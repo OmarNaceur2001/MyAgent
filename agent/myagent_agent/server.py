@@ -7,6 +7,7 @@ Run with:  python run.py
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import logging
 import os
@@ -14,7 +15,7 @@ import random
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 
 from . import __version__, events
 from .brain import Brain
@@ -27,9 +28,10 @@ from .providers import create_llm
 from .memory import ShortMemory
 from .performance import PerformanceMiddleware, PerformanceMonitor
 from .prefs import Prefs
+from .permissions import CapabilityPermissions
 from .resources import ResourcePermissions
 from .router import Intent, route
-from .safety import ActionLog, ConfirmationBroker, SafetyError
+from .safety import ActionGuard, ActionLog, ConfirmationBroker, SafetyError
 from .store import Store
 from .timer import PomodoroConfig, TimerService
 from .tools import Toolbox
@@ -74,7 +76,10 @@ store = Store(db_file if (db_file.exists() or not (DATA_DIR / "mimo.db").exists(
 timers = TimerService(hub.broadcast, store)
 llm = create_llm(settings)
 broker = ConfirmationBroker()
+action_guard = ActionGuard()
 resource_permissions = ResourcePermissions(DATA_DIR / "resource_permissions.json")
+capability_permissions = CapabilityPermissions(DATA_DIR / "capability_permissions.json")
+action_log = ActionLog(DATA_DIR / "actions.log")
 computer_policy = ControlPolicy(DATA_DIR / "computer_control.json")  # OFF until the user turns it on
 computer = ComputerService(
     computer_policy, default_backend(), VisionModel(settings.ollama_url, settings.vision_model),
@@ -93,8 +98,9 @@ async def emit(evt: dict) -> None:
 
 
 memory = ShortMemory(DATA_DIR / "session.json")  # wiped at every start
-brain = Brain(llm, toolbox, emit, broker, ActionLog(DATA_DIR / "actions.log"),
-              settings.max_steps, settings.confirm_timeout_s, settings.user_name, memory=memory)
+brain = Brain(llm, toolbox, emit, broker, action_log,
+              settings.max_steps, settings.confirm_timeout_s, settings.user_name, memory=memory,
+              permissions=capability_permissions, action_guard=action_guard)
 voice = Voice(emit=hub.broadcast, on_text=lambda text: handle_say(text, spoken=True),
               is_busy=lambda: brain.busy, user_name=settings.user_name)
 engine = PipelineEngine(llm=llm, voice=voice, brain=brain,
@@ -110,6 +116,14 @@ voice.speak_replies = prefs.values["speak_replies"]
 
 def prefs_event() -> dict:
     return events.event("prefs", **prefs.values)
+
+
+def capability_permissions_event() -> dict:
+    return events.capability_permissions(capability_permissions.public_state())
+
+
+def action_log_event() -> dict:
+    return events.action_log(action_log.recent())
 
 
 async def emit_live(evt: dict) -> None:
@@ -158,10 +172,12 @@ async def _pause_local_voice() -> None:
 def _fallback_message(reason: str) -> str:
     return {
         "no_key": "Gemini Live is unavailable: GEMINI_API_KEY is missing; staying on the local engine.",
+        "permission_not_granted": "Gemini Live text sharing is disabled in Settings → Permissions; staying on the local engine.",
         "rejected_key": "Gemini Live rejected the API key; staying on the local engine.",
         "quota": "Gemini Live quota is exhausted; staying on the local engine.",
         "network": "Gemini Live could not connect to the network; staying on the local engine.",
         "unknown_model": "The configured Gemini Live model is unavailable; staying on the local engine.",
+        "panic": "PANIC is active; clear it before starting a voice engine.",
         "unavailable": "Gemini Live is unavailable; staying on the local engine.",
     }.get(reason, "Gemini Live is unavailable; staying on the local engine.")
 
@@ -170,6 +186,7 @@ async def _activate_local(*, fallback_reason: str | None = None) -> None:
     global engine, engine_name, local_engine_started
     engine = local_engine
     engine_name = "local"
+    voice.live_audio_allowed = False
     if hasattr(voice, "set_live_engine"):
         voice.set_live_engine(None)
     if hasattr(voice, "interrupt_live_audio"):
@@ -198,6 +215,17 @@ async def select_voice_engine(selection: str, *, force: bool = False) -> None:
         voice.bind_loop()
     if selection not in {"local", "gemini_live"}:
         await hub.broadcast(events.error("Unknown voice engine. Choose local or gemini_live."))
+        return
+
+    if prefs.values["panic_active"]:
+        engine = local_engine
+        engine_name = "local"
+        voice.live_audio_allowed = False
+        voice.set_live_engine(None)
+        voice.set_wake(False)
+        await publish_engine_status(
+            "local", "fallback", data_shared=False, reason="panic",
+        )
         return
 
     if selection == "local":
@@ -231,6 +259,9 @@ async def select_voice_engine(selection: str, *, force: bool = False) -> None:
     key_present = bool(api_key_from_environment())
     if not key_present:
         await _activate_local(fallback_reason="no_key")
+        return
+    if not capability_permissions.allows("gemini_text"):
+        await _activate_local(fallback_reason="permission_not_granted")
         return
 
     if brain.busy:
@@ -276,6 +307,7 @@ async def select_voice_engine(selection: str, *, force: bool = False) -> None:
     if candidate.available:
         engine = candidate
         engine_name = "gemini_live"
+        voice.live_audio_allowed = capability_permissions.allows("gemini_audio")
         voice.set_live_engine(candidate, audio_state)
         voice.wake_enabled = bool(prefs.values["wake_word"])
         voice.speak_replies = bool(prefs.values["speak_replies"])
@@ -288,6 +320,43 @@ async def select_voice_engine(selection: str, *, force: bool = False) -> None:
     reason = candidate.unavailable_reason or "unavailable"
     await candidate.stop()
     await _activate_local(fallback_reason=reason)
+
+
+async def trigger_panic() -> None:
+    """Latch the emergency stop, halt actions/audio, and close Live immediately."""
+    global engine, engine_name, local_engine_started
+    persisted = prefs.set_panic_active(True)
+    broker.cancel_all()
+    await computer.emergency_stop()
+    await brain.cancel()
+    voice.set_wake(False)
+
+    if engine_name == "gemini_live":
+        current = engine
+        engine = local_engine
+        engine_name = "local"
+        voice.live_audio_allowed = False
+        voice.set_live_engine(None)
+        await current.stop()
+        await publish_engine_status(
+            "gemini_live", "closed", data_shared=False, audio_streaming=False,
+            key_present=bool(api_key_from_environment()),
+            model=getattr(current, "model", None), reason="panic",
+        )
+    await voice.panic_stop()
+    engine = local_engine
+    engine_name = "local"
+    local_engine_started = False
+    voice.set_live_engine(None)
+    await publish_engine_status(
+        "local", "fallback", data_shared=False,
+        key_present=bool(api_key_from_environment()), reason="panic",
+    )
+    await hub.broadcast(computer_state_event())
+    await hub.broadcast(prefs_event())
+    await hub.broadcast(events.message("PANIC stop active. Audio, Live session, and running actions were stopped."))
+    if not persisted:
+        await hub.broadcast(events.error("PANIC is active for this run but could not be saved; restart safety is not guaranteed."))
 
 
 def computer_state_event() -> dict:
@@ -342,6 +411,16 @@ async def health() -> dict:
     return {"ok": True, "version": __version__, "features": await features()}
 
 
+@app.post("/panic")
+async def panic_endpoint(request: Request) -> dict[str, bool]:
+    expected = os.environ.get("MYAGENT_LOCAL_TOKEN", "")
+    supplied = request.headers.get("x-myagent-local-token", "")
+    if not expected or not hmac.compare_digest(supplied, expected):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    await trigger_panic()
+    return {"ok": True}
+
+
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket) -> None:
     token = os.environ.get("MYAGENT_LOCAL_TOKEN", "")
@@ -357,6 +436,8 @@ async def ws_endpoint(ws: WebSocket) -> None:
     await ws.send_json(events.event("stats", **store.stats()))
     await ws.send_json(prefs_event())
     await ws.send_json(resource_permissions_event())
+    await ws.send_json(capability_permissions_event())
+    await ws.send_json(action_log_event())
     await ws.send_json(computer_state_event())
     await ws.send_json(engine_status)
     await ws.send_json(events.status("working" if brain.busy else "idle"))
@@ -406,6 +487,11 @@ async def _handle(name: str, args: dict) -> None:
     elif name in ("timer.start", "pomodoro.start", "timer.pause", "timer.resume", "timer.stop", "timer.skip"):
         await run_intent(Intent(name, args), speak=False)
     elif name == "voice.start":
+        if engine_name == "gemini_live" and not capability_permissions.allows("gemini_audio"):
+            await hub.broadcast(events.error(
+                "Microphone audio sharing with Gemini is disabled in Settings → Permissions."
+            ))
+            return
         problem = await voice.start_listening()
         if problem:
             await hub.broadcast(events.message(problem, tone="confused"))
@@ -413,6 +499,24 @@ async def _handle(name: str, args: dict) -> None:
         await voice.stop_listening()
     elif name == "resources.list":
         await hub.broadcast(resource_permissions_event())
+    elif name == "capability.permissions.list":
+        await hub.broadcast(capability_permissions_event())
+    elif name == "capability.permissions.set":
+        capability, enabled = str(args.get("capability", "")), args.get("enabled")
+        if not capability_permissions.set(capability, enabled):
+            await hub.broadcast(events.error("Unknown capability permission or invalid value."))
+            return
+        await hub.broadcast(capability_permissions_event())
+        if capability == "gemini_audio":
+            voice.live_audio_allowed = enabled
+            if not enabled and engine_name == "gemini_live":
+                await voice.stop_live_listening(end_conversation=True)
+        if capability == "gemini_text" and (
+            prefs.values["voice_engine"] == "gemini_live" or engine_name == "gemini_live"
+        ):
+            await select_voice_engine("gemini_live", force=True)
+    elif name == "action.log.list":
+        await hub.broadcast(action_log_event())
     elif name == "resources.grant":
         grant = resource_permissions.grant(
             str(args.get("path", "")),
@@ -445,6 +549,19 @@ async def _handle(name: str, args: dict) -> None:
         await engine.interrupt()
         await brain.cancel()
         await hub.broadcast(events.message("Emergency stop. I've stopped controlling the computer.", tone="neutral"))
+    elif name == "panic":
+        await trigger_panic()
+    elif name == "panic.reset":
+        if not prefs.set_panic_active(False):
+            await hub.broadcast(events.error("Could not save PANIC reset; it remains active."))
+            return
+        await hub.broadcast(prefs_event())
+        voice.wake_enabled = bool(prefs.values["wake_word"])
+        if engine_name == "local":
+            await select_voice_engine("local")
+        else:
+            voice.set_wake(voice.wake_enabled)
+        await hub.broadcast(events.message("PANIC cleared. No Live session was started; select an engine when ready."))
     elif name == "computer.status":
         await hub.broadcast(computer_state_event())
     elif name == "prefs.set":
@@ -491,7 +608,12 @@ async def _handle(name: str, args: dict) -> None:
             store.add_coins(coins)
             await hub.broadcast(events.event("stats", **store.stats()))
     elif name == "confirm.reply":
-        if not broker.answer(str(args.get("request_id", "")), bool(args.get("approved"))):
+        if not broker.answer(
+            str(args.get("request_id", "")),
+            args.get("approved") is True,
+            fingerprint=str(args.get("fingerprint", "")),
+            approval_token=args.get("approval_token"),
+        ):
             await hub.broadcast(events.error("That question already expired."))
     else:
         await hub.broadcast(events.error(f"Unknown command: {name}"))
@@ -520,7 +642,7 @@ async def handle_say(text: str, spoken: bool = False) -> None:
             intent = route(text)
         if intent:
             with performance.measure(f"Quick command: {intent.name}"):
-                reply = await run_intent(intent, speak=True)
+                reply = await run_intent(intent, speak=True, assistant_request=True)
             if intent.name != "memory.clear":
                 memory.add(text, " ".join(x for x in (_did(intent), reply) if x))
             return
@@ -552,10 +674,34 @@ def _did(intent: Intent) -> str:
             "timer.start": f"[started a {a.get('minutes')}-minute timer]"}.get(intent.name, "")
 
 
-async def run_intent(intent: Intent, speak: bool) -> str | None:
+async def run_intent(intent: Intent, speak: bool, *, assistant_request: bool = False) -> str | None:
     a = intent.args
     reply: str | None = None
     tone = "happy"
+
+    if assistant_request:
+        capability = {
+            "website.open": "web_access",
+            "app.open": "desktop_apps",
+            "music.play": "media",
+            "game.open": "games",
+            "timer.start": "timers",
+            "pomodoro.start": "timers",
+            "timer.pause": "timers",
+            "timer.resume": "timers",
+            "timer.stop": "timers",
+            "timer.skip": "timers",
+            "timer.query": "timers",
+        }.get(intent.name)
+        if capability:
+            try:
+                capability_permissions.require(capability)
+                action_guard.check_and_record(intent.name, a)
+            except SafetyError as exc:
+                action_log.write(intent.name, a, False, str(exc), outcome="failed")
+                await hub.broadcast(action_log_event())
+                await hub.broadcast(events.message(f"I didn't do that: {exc}", tone="confused"))
+                return str(exc)
 
     if intent.name == "memory.clear":
         memory.clear()
@@ -618,6 +764,17 @@ async def run_intent(intent: Intent, speak: bool) -> str | None:
     elif intent.name == "timer.query":
         left = timers.remaining()
         reply, tone = (f"{_human(left)} left.", "neutral") if left is not None else ("No timer is running.", "neutral")
+
+    if assistant_request and capability:
+        failed = bool(reply and reply.startswith("I couldn't"))
+        action_log.write(
+            intent.name,
+            a,
+            False,
+            reply or "No result was returned.",
+            outcome="failed" if failed else "unverified",
+        )
+        await hub.broadcast(action_log_event())
 
     if speak and reply:
         await emit(events.message(reply, tone=tone))

@@ -52,3 +52,26 @@ def engine_status(
         model=model,
         reason=reason,
     )
+
+
+def capability_permissions(values: dict[str, bool]) -> dict[str, Any]:
+    return event("capability.permissions", permissions=values)
+
+
+def action_log(entries: list[dict[str, Any]]) -> dict[str, Any]:
+    return event("action.log", entries=entries)
+
+
+def confirmation(
+    request_id: str,
+    action: str,
+    details: str,
+    fingerprint: str,
+) -> dict[str, Any]:
+    return event(
+        "agent.confirm",
+        request_id=request_id,
+        action=action,
+        details=details,
+        fingerprint=fingerprint,
+    )

@@ -1,9 +1,10 @@
 import { create } from "zustand";
 import { BEAT_MS, type Beat, type BeatCue, type Mood } from "../character";
 import { agent } from "./agent";
-import type { AgentEvent, AgentState, ComputerState, EngineStatus, Features, GameId, PlanStep, Prefs, StepStatus, Stats, Timer, Tone, ResourceGrant } from "./events";
+import type { ActionLogEntry, AgentEvent, AgentState, ComputerState, EngineStatus, Features, GameId, PlanStep, Prefs, StepStatus, Stats, Timer, Tone, ResourceGrant } from "./events";
 import { sfx } from "./sfx";
 import { greetingFor, pick, type Situation } from "./personality";
+import { desktop } from "./desktop";
 
 export type ChatLine = { id: number; from: "you" | "myagent"; text: string; tone?: Tone };
 export type Task = {
@@ -25,10 +26,12 @@ type State = {
   bubble: { text: string; id: number } | null;
   reaction: Reaction | null;
   beat: BeatCue | null;
-  confirm: { request_id: string; action: string; details: string } | null;
+  confirm: { request_id: string; action: string; details: string; fingerprint: string } | null;
   game: GameId | null;
   prefs: Prefs | null;
   engineStatus: EngineStatus | null;
+  capabilityPermissions: Record<string, boolean>;
+  actionLog: ActionLogEntry[];
   resourceGrants: ResourceGrant[];
   computer: ComputerState | null;
   music: { title: string; until: number } | null;
@@ -55,6 +58,8 @@ export const useMyAgent = create<State>(() => ({
   game: null,
   prefs: null,
   engineStatus: null,
+  capabilityPermissions: {},
+  actionLog: [],
   resourceGrants: [],
   computer: null,
   music: null,
@@ -103,9 +108,16 @@ function apply(e: AgentEvent) {
       break;
     case "prefs":
       set({ prefs: e.payload });
+      desktop.setPanicShortcut(e.payload.panic_hotkey);
       break;
     case "resource.permissions":
       set({ resourceGrants: e.payload.grants });
+      break;
+    case "capability.permissions":
+      set({ capabilityPermissions: e.payload.permissions });
+      break;
+    case "action.log":
+      set({ actionLog: e.payload.entries });
       break;
     case "computer.state":
       set({ computer: e.payload });
@@ -256,10 +268,15 @@ export function hush() {
   else send("agent.cancel");
 }
 
-export function answerConfirm(approved: boolean) {
+export function answerConfirm(approved: boolean, fingerprint: string) {
   const c = useMyAgent.getState().confirm;
   if (!c) return;
-  send("confirm.reply", { request_id: c.request_id, approved });
+  send("confirm.reply", {
+    request_id: c.request_id,
+    approved,
+    fingerprint,
+    approval_token: approved ? crypto.randomUUID() : null,
+  });
   set({ confirm: null });
 }
 

@@ -6,7 +6,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from myagent_agent import server
+from myagent_agent.safety import ConfirmationBroker
 from myagent_agent.prefs import Prefs
+from myagent_agent.permissions import CapabilityPermissions
+from myagent_agent.safety import ActionLog
+from myagent_agent.router import Intent
 
 
 class FakeLocalEngine:
@@ -94,15 +98,17 @@ class FakeBrain:
 
 
 class FakeVoice:
-    wake_enabled = True
-    speak_replies = True
-    _watch = None
-    ears = None
-    conversation = False
-    wake = None
-    live_starts = 0
-    live_stops = 0
-    audio_state = None
+    def __init__(self):
+        self.wake_enabled = True
+        self.speak_replies = True
+        self.live_audio_allowed = False
+        self._watch = None
+        self.ears = None
+        self.conversation = False
+        self.wake = None
+        self.live_starts = 0
+        self.live_stops = 0
+        self.audio_state = None
 
     def set_wake(self, enabled):
         self.wake_enabled = enabled
@@ -142,8 +148,19 @@ class FakeVoice:
     async def live_turn_complete(self):
         return None
 
+    async def panic_stop(self):
+        self.panicked = True
 
-def install_fakes(monkeypatch, tmp_path, *, api_key="unit-test-key", use_real_hub=False):
+
+def install_fakes(
+    monkeypatch,
+    tmp_path,
+    *,
+    api_key="unit-test-key",
+    use_real_hub=False,
+    live_text_granted=True,
+    live_audio_granted=True,
+):
     monkeypatch.delenv("MYAGENT_GEMINI_LIVE_MODEL", raising=False)
     local = FakeLocalEngine()
     FakeGeminiEngine.instances = []
@@ -151,7 +168,14 @@ def install_fakes(monkeypatch, tmp_path, *, api_key="unit-test-key", use_real_hu
     FakeGeminiEngine.start_reason = None
 
     prefs = Prefs(tmp_path / "prefs.json")
+    permissions = CapabilityPermissions(tmp_path / "capabilities.json")
+    if live_text_granted:
+        permissions.set("gemini_text", True)
+    if live_audio_granted:
+        permissions.set("gemini_audio", True)
     monkeypatch.setattr(server, "prefs", prefs)
+    monkeypatch.setattr(server, "capability_permissions", permissions)
+    monkeypatch.setattr(server, "broker", ConfirmationBroker())
     monkeypatch.setattr(server, "local_engine", local)
     monkeypatch.setattr(server, "engine", local)
     monkeypatch.setattr(server, "engine_name", "local")
@@ -241,6 +265,75 @@ def test_gemini_selection_falls_back_with_explicit_reason(monkeypatch, tmp_path,
     if not api_key:
         assert FakeGeminiEngine.instances == []
 
+def test_gemini_text_permission_is_required_before_session_connect(monkeypatch, tmp_path):
+    local, _, sent = install_fakes(monkeypatch, tmp_path, live_text_granted=False)
+
+    asyncio.run(server.select_voice_engine("gemini_live"))
+
+    assert server.engine is local
+    assert FakeGeminiEngine.instances == []
+    assert local.started == 1
+    assert any(
+        event["type"] == "engine.status"
+        and event["payload"]["reason"] == "permission_not_granted"
+        for event in sent
+    )
+
+def test_gemini_audio_permission_blocks_microphone_streaming(monkeypatch, tmp_path):
+    _, _, sent = install_fakes(monkeypatch, tmp_path, live_audio_granted=False)
+    asyncio.run(server.select_voice_engine("gemini_live"))
+
+    asyncio.run(server._handle("voice.start", {}))
+
+    assert server.voice.live_starts == 0
+    assert any(
+        event["type"] == "error"
+        and "Microphone audio sharing" in event["payload"]["message"]
+        for event in sent
+    )
+
+def test_revoking_gemini_text_permission_closes_the_live_session(monkeypatch, tmp_path):
+    local, _, sent = install_fakes(monkeypatch, tmp_path)
+    asyncio.run(server.select_voice_engine("gemini_live"))
+    live = FakeGeminiEngine.instances[0]
+
+    asyncio.run(server._handle("capability.permissions.set", {
+        "capability": "gemini_text",
+        "enabled": False,
+    }))
+
+    assert live.stopped == 1
+    assert server.engine is local
+    assert server.engine_name == "local"
+    assert not server.capability_permissions.allows("gemini_text")
+    assert any(
+        event["type"] == "engine.status"
+        and event["payload"]["state"] == "fallback"
+        and event["payload"]["reason"] == "permission_not_granted"
+        for event in sent
+    )
+
+def test_quick_timer_actions_require_the_timer_capability(monkeypatch, tmp_path):
+    install_fakes(monkeypatch, tmp_path)
+    monkeypatch.setattr(server, "action_log", ActionLog(tmp_path / "actions.log"))
+
+    class FakeTimers:
+        started = 0
+
+        async def start_timer(self, *_args):
+            self.started += 1
+
+    fake_timers = FakeTimers()
+    monkeypatch.setattr(server, "timers", fake_timers)
+
+    result = asyncio.run(server.run_intent(
+        Intent("timer.start", {"minutes": 1}),
+        speak=False,
+        assistant_request=True,
+    ))
+
+    assert "permission is off" in result
+    assert fake_timers.started == 0
 
 def test_gemini_unavailable_callback_falls_back_after_quota_loss(monkeypatch, tmp_path):
     local, _, sent = install_fakes(monkeypatch, tmp_path)
@@ -314,6 +407,58 @@ def test_switching_back_closes_google_data_sharing(monkeypatch, tmp_path):
     )
 
 
+def test_panic_closes_live_latches_until_explicit_reset(monkeypatch, tmp_path):
+    local, prefs, sent = install_fakes(monkeypatch, tmp_path)
+
+    class FakeComputer:
+        stopped = False
+        backend = type("Backend", (), {"name": "fake", "can_inspect_windows": False})()
+        vision = None
+
+        async def emergency_stop(self):
+            self.stopped = True
+
+        def state(self):
+            return {"mode": "off", "stopped": self.stopped, "trusted_seconds_left": 0}
+
+    monkeypatch.setattr(server, "computer", FakeComputer())
+    asyncio.run(server.select_voice_engine("gemini_live"))
+    live = FakeGeminiEngine.instances[0]
+
+    asyncio.run(server.trigger_panic())
+
+    assert live.stopped == 1
+    assert server.engine is local
+    assert server.engine_name == "local"
+    assert prefs.values["panic_active"] is True
+    assert server.voice.panicked is True
+    assert server.voice.wake_enabled is False
+    assert any(event["type"] == "engine.status" and event["payload"]["reason"] == "panic" for event in sent)
+
+    asyncio.run(server.select_voice_engine("gemini_live"))
+    assert FakeGeminiEngine.instances == [live]
+    assert server.engine is local
+
+    asyncio.run(server._handle("panic.reset", {}))
+    assert prefs.values["panic_active"] is False
+
+
+def test_panic_endpoint_requires_local_session_token(monkeypatch):
+    calls = []
+
+    async def fake_panic():
+        calls.append(True)
+
+    monkeypatch.setattr(server, "trigger_panic", fake_panic)
+    monkeypatch.setenv("MYAGENT_LOCAL_TOKEN", "a" * 40)
+    with TestClient(server.app) as client:
+        assert client.post("/panic").status_code == 401
+        response = client.post("/panic", headers={"x-myagent-local-token": "a" * 40})
+    assert response.status_code == 200
+    assert response.json() == {"ok": True}
+    assert calls == [True]
+
+
 def test_voice_engine_preference_persists_only_allowed_values(monkeypatch, tmp_path):
     monkeypatch.delenv("MYAGENT_GEMINI_LIVE_MODEL", raising=False)
     prefs_file = tmp_path / "prefs.json"
@@ -327,6 +472,20 @@ def test_voice_engine_preference_persists_only_allowed_values(monkeypatch, tmp_p
     assert Prefs(prefs_file).values["voice_engine"] == "gemini_live"
     assert Prefs(prefs_file).values["gemini_live_model"] == "gemini-3.8-live-preview"
     assert "GEMINI_API_KEY" not in prefs_file.read_text(encoding="utf-8")
+
+def test_failed_preference_write_does_not_apply_selection_but_keeps_panic_latched(tmp_path):
+    prefs_file = tmp_path / "prefs.json"
+    prefs_file.mkdir()
+    prefs = Prefs(prefs_file)
+
+    assert not prefs.set("voice_engine", "gemini_live")
+    assert prefs.values["voice_engine"] == "local"
+    assert not prefs.set_panic_active(False)
+    assert prefs.values["panic_active"] is False
+    assert not prefs.set_panic_active(True)
+    assert prefs.values["panic_active"] is True
+    assert not prefs.set_panic_active(False)
+    assert prefs.values["panic_active"] is True
 
 
 def test_gemini_model_environment_value_is_the_unset_preference_default(monkeypatch, tmp_path):
@@ -375,7 +534,7 @@ def test_websocket_never_sends_gemini_api_key(monkeypatch, tmp_path):
             "/ws",
             subprotocols=["myagent.v1", f"myagent-auth.{'t' * 40}"],
         ) as ws:
-            initial = [ws.receive_json() for _ in range(8)]
+            initial = [ws.receive_json() for _ in range(10)]
             assert any(event["type"] == "prefs" for event in initial)
             ws.send_json({
                 "type": "cmd",

@@ -12,7 +12,7 @@ import os
 from pathlib import Path
 from typing import Literal
 
-from .safety import SafetyError
+from .safety import SafetyError, untrusted_data
 
 log = logging.getLogger("myagent.resources")
 Permission = Literal["read", "write"]
@@ -213,7 +213,11 @@ class ResourcePermissions:
                 continue
             if len(rows) >= 100:
                 break
-        return json.dumps({"folder": str(folder), "entries": rows, "truncated": len(rows) == 100}, ensure_ascii=False)
+        listing = json.dumps(
+            {"folder": str(folder), "entries": rows, "truncated": len(rows) == 100},
+            ensure_ascii=False,
+        )
+        return untrusted_data(listing, "folder-listing")
 
     def read_file(self, raw_path: str, max_bytes: int = 64_000) -> str:
         file = self.check(raw_path, "read", must_exist=True)
@@ -222,7 +226,7 @@ class ResourcePermissions:
         if file.stat().st_size > max_bytes:
             raise SafetyError(f"That file is larger than {max_bytes} bytes. Read a smaller file.")
         try:
-            return file.read_text(encoding="utf-8")
+            return untrusted_data(file.read_text(encoding="utf-8"), "local-file")
         except UnicodeDecodeError as exc:
             raise SafetyError("This file is not UTF-8 text; binary files are not read.") from exc
 

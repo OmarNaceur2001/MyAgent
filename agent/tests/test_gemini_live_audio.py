@@ -57,6 +57,7 @@ def make_voice(monkeypatch):
 
     voice = Voice(emit, on_text)
     voice.ears = FakeStreamingEars()
+    voice.live_audio_allowed = True
     return voice, sent
 
 

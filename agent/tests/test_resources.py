@@ -16,7 +16,10 @@ def test_grant_is_persisted_and_scopes_access(tmp_path):
 
     assert grant == {"path": str(root.resolve()), "read": True, "write": False}
     assert "notes.txt" in manager.list_folder(str(root))
-    assert manager.read_file(str(root / "notes.txt")) == "hello"
+    contents = manager.read_file(str(root / "notes.txt"))
+    assert contents.startswith("⟦MYAGENT_UNTRUSTED source=local-file⟧")
+    assert "hello" in contents
+    assert contents.endswith("⟦/MYAGENT_UNTRUSTED⟧")
     with pytest.raises(SafetyError, match="no write permission"):
         manager.write_file(str(root / "new.txt"), "new")
 
@@ -45,11 +48,11 @@ def test_write_and_delete_are_scoped_and_can_be_used(tmp_path):
 
     result = manager.write_file(str(root / "new.txt"), "hello")
     assert "Wrote" in result
-    assert manager.read_file(str(root / "new.txt")) == "hello"
+    assert "hello" in manager.read_file(str(root / "new.txt"))
     with pytest.raises(SafetyError, match="already exists"):
         manager.write_file(str(root / "new.txt"), "overwrite")
     manager.write_file(str(root / "new.txt"), "updated", replace=True)
-    assert manager.read_file(str(root / "new.txt")) == "updated"
+    assert "updated" in manager.read_file(str(root / "new.txt"))
     assert "Deleted" in manager.delete_file(str(root / "new.txt"))
     assert not (root / "new.txt").exists()
 

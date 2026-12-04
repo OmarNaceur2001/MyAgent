@@ -22,3 +22,28 @@
   audio, or key data.
 - Omar's listening, thinking, and speaking reactions continue to use existing
   `agent.status` events; no new character event is introduced.
+
+## Phase 4 — Safety foundation
+
+- Assistant-issued capabilities are persisted in
+  `agent/data/capability_permissions.json` and default to off. These grants are
+  separate from resource-folder grants and the computer-control policy; all
+  applicable gates must allow an action.
+- Sending conversation text to Gemini Live and streaming microphone audio to it
+  have separate, default-off permissions. Revoking text permission closes a
+  Live session; revoking audio permission stops the microphone stream while
+  leaving an already-authorized text session available.
+- Actions are `unverified` unless a caller compares a requested state with an
+  observed read-back. The assistant receives explicit wording rules for every
+  outcome and must not claim completion for `unverified`, `failed`, `ask`, or
+  `started`.
+- Confirmation fingerprints bind the UI response to the server-held action and
+  arguments. The UI creates a fresh, one-use approval token only when the user
+  clicks the confirmation button; tokens expire with their request.
+- The action log omits file, clipboard, screen/window, and typed text content;
+  it retains only redacted arguments and outcome metadata for review.
+- PANIC latches the agent into local/idle state until explicitly reset. The
+  Electron hotkey is changed transactionally so a rejected replacement does
+  not remove the previously registered shortcut.
+- Preference changes are written atomically before they take effect. If a
+  PANIC reset cannot be persisted, the in-memory latch remains active.

@@ -136,6 +136,22 @@ def test_no_mic_explains_setup():
 
     asyncio.run(go())
 
+def test_gemini_microphone_requires_explicit_audio_permission():
+    class LiveEngine:
+        available = True
+
+    async def go():
+        v, _, _ = make()
+        v.set_live_engine(LiveEngine())
+
+        problem = await v.start_listening()
+
+        assert problem and "audio sharing" in problem
+        assert v.ears.starts == 0
+        assert not v._live_streaming
+
+    asyncio.run(go())
+
 
 def test_speaks_replies_with_status():
     async def go():
@@ -322,6 +338,8 @@ def test_prefs_persist(monkeypatch, tmp_path):
         "speak_replies": True,
         "voice_engine": "local",
         "gemini_live_model": "gemini-3.8-live",
+        "panic_hotkey": "CommandOrControl+Alt+Shift+X",
+        "panic_active": False,
     }
     assert p.set("wake_word", False)
     assert not p.set("wake_word", "nope") and not p.set("unknown", True)

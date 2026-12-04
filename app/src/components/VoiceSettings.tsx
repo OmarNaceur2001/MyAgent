@@ -9,6 +9,7 @@ const FALLBACK_REASONS: Record<string, string> = {
   unknown_model: "unknown model",
   quota: "quota exhausted",
   network: "network failure",
+  permission_not_granted: "Google sharing permission disabled",
 };
 
 // Voice & sound switches. Wake word and spoken replies live in the agent
@@ -93,7 +94,9 @@ export function VoiceSettings() {
         </p>
         <p><strong>Session:</strong> {engineStatus?.data_shared
           ? "Open — text chat is sent to Google"
-          : "Closed — text stays local"}
+          : engineStatus?.state === "connecting" && engineStatus.engine === "gemini_live"
+            ? "Connecting — session setup may be sent to Google"
+            : "Closed — text stays local"}
         </p>
         <p><strong>Microphone:</strong> {engineStatus?.audio_streaming
           ? "Sending audio to Google"

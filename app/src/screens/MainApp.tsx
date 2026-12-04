@@ -1,8 +1,8 @@
-import { Gamepad2, House, MessageCircle, Timer } from "lucide-react";
+import { Gamepad2, House, MessageCircle, OctagonX, Timer } from "lucide-react";
 import { useEffect, useState } from "react";
 import { PanelBoundary } from "../components/PanelBoundary";
 import { Stage } from "../components/Stage";
-import { hush, useMyAgent } from "../lib/store";
+import { hush, send, useMyAgent } from "../lib/store";
 import { FocusPanel } from "./FocusPanel";
 import { HomePanel } from "./HomePanel";
 import { PlayPanel } from "./PlayPanel";
@@ -20,6 +20,7 @@ const TABS: { id: Tab; label: string; Icon: typeof House }[] = [
 export function MainApp() {
   const [tab, setTab] = useState<Tab>("home");
   const connected = useMyAgent((s) => s.connected);
+  const panicActive = useMyAgent((s) => s.prefs?.panic_active ?? false);
   const error = useMyAgent((s) => s.error);
   const coins = useMyAgent((s) => s.stats.coins);
   const timerRunning = useMyAgent((s) => s.timer?.status === "running");
@@ -65,6 +66,16 @@ export function MainApp() {
           <span className="wordmark-dot" data-on={connected} />
           MyAgent
         </div>
+        <button
+          className="panic-button"
+          type="button"
+          disabled={!connected}
+          aria-label={panicActive ? "Clear PANIC stop" : "Activate PANIC stop"}
+          onClick={() => send(panicActive ? "panic.reset" : "panic")}
+        >
+          <OctagonX size={20} />
+          <span>{panicActive ? "Clear" : "PANIC"}</span>
+        </button>
         {TABS.map(({ id, label, Icon }) => (
           <button
             key={id}

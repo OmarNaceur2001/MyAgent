@@ -8,6 +8,7 @@ import pytest
 from myagent_agent.brain import Brain
 from myagent_agent.llm import Reply, ToolCall, parse_message
 from myagent_agent.safety import ActionLog, ConfirmationBroker, SafetyError
+from myagent_agent.permissions import CapabilityPermissions
 from myagent_agent.resources import ResourcePermissions
 from myagent_agent.tools import Toolbox, parse_first_video, safe_url
 
@@ -23,7 +24,7 @@ class FakeLLM:
         return self.replies.pop(0)
 
 
-def make(tmp_path, replies, video=("dQw4w9WgXcQ", "A Song"), resources=None):
+def make(tmp_path, replies, video=("dQw4w9WgXcQ", "A Song"), resources=None, permissions=None):
     sent, opened = [], []
 
     async def emit(e):
@@ -33,7 +34,14 @@ def make(tmp_path, replies, video=("dQw4w9WgXcQ", "A Song"), resources=None):
         return video
 
     toolbox = Toolbox(None, emit=emit, opener=opened.append, youtube=youtube, resources=resources)
-    brain = Brain(FakeLLM(replies), toolbox, emit, ConfirmationBroker(), ActionLog(tmp_path / "log.jsonl"))
+    brain = Brain(
+        FakeLLM(replies),
+        toolbox,
+        emit,
+        ConfirmationBroker(),
+        ActionLog(tmp_path / "log.jsonl"),
+        permissions=permissions,
+    )
     return brain, sent, opened
 
 
@@ -138,7 +146,7 @@ def test_play_song_opens_the_video(tmp_path):
         await brain.run("play some lofi beats", "t1")
         assert opened == ["https://www.youtube.com/watch?v=dQw4w9WgXcQ"]
         assert any(e["type"] == "music.playing" for e in sent)
-        assert final_steps(sent) == ["done"]
+        assert final_steps(sent) == ["unverified"]
 
     asyncio.run(go())
 
@@ -172,6 +180,67 @@ def test_start_game_emits_event(tmp_path):
         brain, sent, _ = make(tmp_path, [Reply(tool_calls=[ToolCall("start_game", {"game": "memory"})]), Reply(content="Go!")])
         await brain.run("I'm bored", "t4")
         assert {"type": "game.open", "payload": {"game": "memory"}} in sent
+
+    asyncio.run(go())
+
+
+def test_disabled_capability_is_not_declared_or_dispatched(tmp_path):
+    async def go():
+        permissions = CapabilityPermissions(tmp_path / "permissions.json")
+        brain, sent, opened = make(
+            tmp_path,
+            [
+                Reply(tool_calls=[ToolCall("web_search", {"query": "private"})]),
+                Reply(content="The permission is off."),
+            ],
+            permissions=permissions,
+        )
+        await brain.run("search for this", "permissions-off")
+        assert brain.llm.tools == []
+        assert opened == []
+        assert any(
+            event["type"] == "agent.step"
+            and event["payload"]["status"] == "failed"
+            and "permission is off" in event["payload"]["note"]
+            for event in sent
+        )
+
+    asyncio.run(go())
+
+def test_grant_declares_only_tools_for_that_capability(tmp_path):
+    async def go():
+        permissions = CapabilityPermissions(tmp_path / "capabilities.json")
+        permissions.set("web_access", True)
+        brain, _sent, _opened = make(
+            tmp_path,
+            [Reply(content="No action needed.")],
+            permissions=permissions,
+        )
+        await brain.run("hello", "web-grant")
+        assert {tool["function"]["name"] for tool in brain.llm.tools} == {
+            "web_search",
+            "open_website",
+        }
+
+    asyncio.run(go())
+
+
+def test_per_turn_tool_chain_cap_stops_additional_actions(tmp_path):
+    async def go():
+        brain, _sent, opened = make(
+            tmp_path,
+            [
+                Reply(tool_calls=[
+                    ToolCall("web_search", {"query": "one"}),
+                    ToolCall("web_search", {"query": "two"}),
+                ]),
+                Reply(tool_calls=[ToolCall("web_search", {"query": "three"})]),
+            ],
+        )
+        brain.max_tool_calls_per_turn = 2
+        result = await brain.run("search", "tool-cap")
+        assert len(opened) == 2
+        assert "per-turn action limit" in result
 
     asyncio.run(go())
 
@@ -238,7 +307,9 @@ def test_file_tools_only_access_user_granted_roots(tmp_path):
         grants.grant(str(root), read=True, write=False)
         brain, _, _ = make(tmp_path, [], resources=grants)
 
-        assert await brain.tools.tools["read_file"].handler({"path": str(root / "notes.txt")}) == "hello"
+        result = await brain.tools.tools["read_file"].handler({"path": str(root / "notes.txt")})
+        assert result.status == "unverified"
+        assert "hello" in result.summary
         with pytest.raises(SafetyError, match="no read permission"):
             await brain.tools.tools["read_file"].handler({"path": str(outside / "private.txt")})
         with pytest.raises(SafetyError, match="no write permission"):
@@ -269,7 +340,8 @@ def test_open_app_tool_is_allowlisted(tmp_path, monkeypatch):
     async def go():
         brain, _, _ = make(tmp_path, [])
         result = await brain.tools.tools["open_app"].handler({"app": "excel"})
-        assert result == "Opened excel."
+        assert result.status == "unverified"
+        assert result.summary == "Opened excel."
         assert launched == ["excel"]
 
     asyncio.run(go())

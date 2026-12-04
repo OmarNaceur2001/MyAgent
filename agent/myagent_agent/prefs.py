@@ -17,8 +17,16 @@ DEFAULTS = {
     "speak_replies": True,
     "voice_engine": "local",
     "gemini_live_model": DEFAULT_MODEL,
+    "panic_hotkey": "CommandOrControl+Alt+Shift+X",
+    "panic_active": False,
 }
 VOICE_ENGINES = {"local", "gemini_live"}
+PANIC_HOTKEYS = {
+    "CommandOrControl+Alt+Shift+X",
+    "CommandOrControl+Shift+Escape",
+    "CommandOrControl+Alt+Shift+P",
+    "CommandOrControl+Alt+Shift+F12",
+}
 _MODEL_ID = re.compile(r"[A-Za-z0-9._/-]{1,128}")
 
 
@@ -27,6 +35,8 @@ def _valid_value(key: str, value) -> bool:
         return isinstance(value, str) and value in VOICE_ENGINES
     if key == "gemini_live_model":
         return isinstance(value, str) and _MODEL_ID.fullmatch(value) is not None
+    if key == "panic_hotkey":
+        return isinstance(value, str) and value in PANIC_HOTKEYS
     return key in DEFAULTS and isinstance(value, type(DEFAULTS[key]))
 
 
@@ -39,17 +49,46 @@ class Prefs:
         )
         try:
             saved = json.loads(path.read_text(encoding="utf-8"))
-            self.values.update({k: v for k, v in saved.items() if _valid_value(k, v)})
+        except FileNotFoundError:
+            return
         except (OSError, json.JSONDecodeError):
-            pass
+            log.warning("could not load preferences; using safe defaults")
+            return
+        if not isinstance(saved, dict):
+            log.warning("preferences must contain an object; using safe defaults")
+            return
+        self.values.update({k: v for k, v in saved.items() if _valid_value(k, v)})
 
     def set(self, key: str, value) -> bool:
+        if key == "panic_active":
+            return False
         if not _valid_value(key, value):
             return False
-        self.values[key] = value
+        next_values = {**self.values, key: value}
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.write_text(json.dumps(self.values, indent=2), encoding="utf-8")
+            temporary = self.path.with_suffix(self.path.suffix + ".tmp")
+            temporary.write_text(json.dumps(next_values, indent=2), encoding="utf-8")
+            temporary.replace(self.path)
         except OSError as exc:
-            log.warning("could not save prefs: %s", exc)
+            log.error("could not save preferences: %s", exc)
+            return False
+        self.values = next_values
+        return True
+
+    def set_panic_active(self, active: bool) -> bool:
+        if type(active) is not bool:
+            return False
+        next_values = {**self.values, "panic_active": active}
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = self.path.with_suffix(self.path.suffix + ".tmp")
+            temporary.write_text(json.dumps(next_values, indent=2), encoding="utf-8")
+            temporary.replace(self.path)
+        except OSError as exc:
+            log.error("could not persist panic state: %s", exc)
+            if active:
+                self.values = next_values
+            return False
+        self.values = next_values
         return True

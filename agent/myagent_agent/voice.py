@@ -607,6 +607,7 @@ class Voice:
         self.live_speaker = LiveSpeaker()
         self._live_engine = None
         self._live_audio_state: Callable[[bool], Awaitable[None]] | None = None
+        self.live_audio_allowed = False
         self._live_audio_queue: asyncio.Queue[bytes | None] | None = None
         self._live_audio_task: asyncio.Task | None = None
         self._live_streaming = False
@@ -618,7 +619,11 @@ class Voice:
             self.wake = WakeListener(self._wake_transcribe, self._wake_allowed, self._on_wake_thread)
 
     def features(self) -> dict[str, bool]:
-        live_input = bool(self._live_engine and getattr(self._live_engine, "available", False))
+        live_input = bool(
+            self.live_audio_allowed
+            and self._live_engine
+            and getattr(self._live_engine, "available", False)
+        )
         return {
             "voice": self.ears is not None and (Ears.available() or live_input),
             "tts": self.mouth is not None or live_input,
@@ -715,6 +720,8 @@ class Voice:
             return None
         self.stop_speaking()
         if self._live_engine is not None:
+            if not self.live_audio_allowed:
+                return "Microphone audio sharing with Gemini is disabled in Settings → Permissions."
             return await self._start_live_listening(follow_up)
         if isinstance(self.ears, Ears) and not Ears.available():
             return "Local voice input is not ready. Complete the optional voice setup, including faster-whisper."
@@ -732,6 +739,8 @@ class Voice:
         engine = self._live_engine
         if not engine or not getattr(engine, "available", False):
             return "Gemini Live is not connected. Select it again or use the local engine."
+        if not self.live_audio_allowed:
+            return "Microphone audio sharing with Gemini is disabled in Settings → Permissions."
         if not self.speak_replies:
             return "Gemini Live audio is muted. Enable spoken replies before starting voice input."
         if not self._loop:
@@ -740,6 +749,9 @@ class Voice:
         await self.wait_for_wake_shutdown()
         self._live_audio_queue = asyncio.Queue(maxsize=32)
         self._live_streaming = True
+        if self._live_audio_state:
+            await self._live_audio_state(True)
+        await self.emit(events.status("listening", "follow-up" if follow_up else None))
         self._live_audio_task = asyncio.create_task(
             self._forward_live_audio(self._live_audio_queue, engine)
         )
@@ -748,12 +760,12 @@ class Voice:
         except Exception as exc:
             self._live_streaming = False
             await self._stop_live_audio_worker()
+            if self._live_audio_state:
+                await self._live_audio_state(False)
+            await self.emit(events.status("idle"))
             self.set_wake(self.wake_enabled)
             return f"I can't open the microphone: {exc}"
         self.conversation = True
-        await self.emit(events.status("listening", "follow-up" if follow_up else None))
-        if self._live_audio_state:
-            await self._live_audio_state(True)
         self._watch = asyncio.create_task(self._watch_silence(follow_up))
         return None
 
@@ -786,7 +798,11 @@ class Voice:
             try:
                 if pcm is None:
                     return
-                if self._live_engine is engine and getattr(engine, "available", False):
+                if (
+                    self._live_engine is engine
+                    and self.live_audio_allowed
+                    and getattr(engine, "available", False)
+                ):
                     try:
                         await engine.send_audio(pcm)
                     except Exception:
@@ -955,6 +971,30 @@ class Voice:
 
             log.warning("Gemini Live playback stream could not be stopped cleanly.")
             await self.emit(events.error("Gemini Live playback could not be stopped cleanly."))
+
+    async def panic_stop(self) -> None:
+        """Stop capture, playback, and wake detection without transcribing buffered audio."""
+        from . import events
+
+        self.wake_enabled = False
+        self.conversation = False
+        if self.wake:
+            self.wake.stop()
+            await self.wait_for_wake_shutdown()
+        watch = self._watch
+        self._watch = None
+        if watch and watch is not asyncio.current_task() and not watch.done():
+            watch.cancel()
+            await asyncio.gather(watch, return_exceptions=True)
+        if self.ears and self.ears.recording:
+            await asyncio.to_thread(self.ears.stop)
+        self._live_streaming = False
+        await self._stop_live_audio_worker(discard=True)
+        if self._live_audio_state:
+            await self._live_audio_state(False)
+        self.stop_speaking()
+        await self.interrupt_live_audio()
+        await self.emit(events.status("idle"))
 
     async def live_turn_complete(self) -> None:
         while self.live_speaker.is_playing:

@@ -24,10 +24,10 @@ export function ConfirmCard() {
             <p>{confirm.details}</p>
           </div>
           <div className="confirm-actions">
-            <button className="btn-secondary btn-sm" onClick={() => answerConfirm(false)} autoFocus>
+            <button className="btn-secondary btn-sm" onClick={() => answerConfirm(false, confirm.fingerprint)} autoFocus>
               No, don't
             </button>
-            <button className="btn-primary btn-danger btn-sm" onClick={() => answerConfirm(true)}>
+            <button className="btn-primary btn-danger btn-sm" onClick={() => answerConfirm(true, confirm.fingerprint)}>
               Yes, do it
             </button>
           </div>

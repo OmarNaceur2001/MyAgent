@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import re
 import webbrowser
-from dataclasses import dataclass
+from dataclasses import InitVar, dataclass, field
 from typing import Any, Awaitable, Callable
 from urllib.parse import quote_plus, urlparse
 
@@ -26,9 +26,11 @@ import httpx
 from . import events
 from .desktop_apps import launch_allowed_app
 from .resources import ResourcePermissions
-from .safety import SafetyError
+from .safety import Outcome, SafetyError
+from .permissions import CapabilityPermissions
 
-Handler = Callable[[dict], Awaitable[str]]
+Handler = Callable[[dict], Awaitable[Outcome]]
+RawHandler = Callable[[dict], Awaitable[str | Outcome]]
 Emit = Callable[[dict], Awaitable[None]]
 
 GAMES = {"tictactoe": "Tic-tac-toe", "rps": "Rock, paper, scissors", "memory": "Memory match"}
@@ -39,7 +41,8 @@ class Tool:
     name: str
     description: str
     parameters: dict
-    handler: Handler
+    raw_handler: InitVar[RawHandler]
+    handler: Handler = field(init=False)
     risk: str = "safe"  # "safe" | "confirm"
     confirm: Callable[[dict], str] | None = None
     title: Callable[[dict], str] | None = None  # short label for the step list
@@ -47,6 +50,13 @@ class Tool:
     # proceed, or raises SafetyError to refuse. Used where risk depends on what is on screen right now.
     precheck: Callable[[dict], Awaitable[str | None]] | None = None
     group: str = "core"  # "computer" tools are only offered to the model while control is switched on
+
+    def __post_init__(self, raw_handler: RawHandler) -> None:
+        async def execute(args: dict) -> Outcome:
+            result = await raw_handler(args)
+            return result if isinstance(result, Outcome) else Outcome.unverified(str(result))
+
+        self.handler = execute
 
     def schema(self) -> dict:
         return {"type": "function", "function": {"name": self.name, "description": self.description, "parameters": self.parameters}}
@@ -79,9 +89,19 @@ class Toolbox:
     def computer_enabled(self) -> bool:
         return bool(self.computer is not None and self.computer.is_active)
 
-    def schemas(self) -> list[dict]:
+    def schemas(self, permissions: CapabilityPermissions | None = None) -> list[dict]:
         on = self.computer_enabled()
-        return [t.schema() for t in self.tools.values() if t.group != "computer" or on]
+        return [
+            tool.schema()
+            for tool in self.tools.values()
+            if (tool.group != "computer" or on)
+            and (
+                permissions is None
+                or permissions.allows(
+                    permissions.capability_for_tool(tool.name, computer=tool.group == "computer")
+                )
+            )
+        ]
 
     def _build(self) -> list[Tool]:
         return [
