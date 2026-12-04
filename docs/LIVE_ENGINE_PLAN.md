@@ -295,6 +295,23 @@ there only after updating both `Features` definitions and the handshake tests.
   is currently being sent to Google, while `data_shared` continues to indicate
   that a Gemini session is open for text conversation.
 
+### Phase 3d settings and status
+
+- Keep engine selection as `local` by default. Persist the selected engine and
+  optional `gemini_live_model` in `agent/data/prefs.json`; initialize the model
+  from `MYAGENT_GEMINI_LIVE_MODEL` or `gemini-3.8-live`. Editing the model while
+  Live is selected closes and reconnects the session.
+- Add Settings → Voice controls for engine and model. The renderer receives only
+  a `key_present` boolean; it never receives or persists the API key.
+- Retain `engine.status` in the UI for engine, text-session, audio-streaming,
+  model, and fallback reason indicators. Surface `error` events as dismissible,
+  automatically-cleared UI alerts.
+- Both local Piper and Gemini Live playback use the current PortAudio default
+  output device. No separate speaker-device setting exists; do not create a
+  competing device selection in this phase.
+- Record end-of-speech to first audio-chunk latency in `PerformanceMonitor`
+  using monotonic timestamps and without logging conversation content.
+
 ## 4. Configuration and environment
 
 Add settings in `agent/myagent_agent/config.py`:

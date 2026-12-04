@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import os
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
@@ -17,6 +18,7 @@ from .gemini_live_support import (
     error_message,
     make_live_config,
 )
+from .performance import PerformanceMonitor
 
 Emit = Callable[[dict[str, Any]], Awaitable[None] | None]
 AudioOutput = Callable[[bytes], Awaitable[None] | None]
@@ -78,6 +80,8 @@ class GeminiLiveEngine:
         self._closed = False
         self._stopping = False
         self._unavailable_notified = False
+        self._speech_ended_at: float | None = None
+        self._speech_latency_monitor: PerformanceMonitor | None = None
 
     @property
     def resumption_handle(self) -> str | None:
@@ -159,6 +163,7 @@ class GeminiLiveEngine:
         self._closed = True
         self._stopping = True
         self.available = False
+        self._cancel_speech_latency()
         await self._stop_receiver()
         await self._close_transport()
         await self._events.put(None)
@@ -187,9 +192,14 @@ class GeminiLiveEngine:
         """Tell Live that the microphone input stream has paused."""
         if not self.available or self._session is None:
             return
+        self._cancel_speech_latency()
+        self._speech_ended_at = time.perf_counter()
+        self._speech_latency_monitor = PerformanceMonitor()
+        self._speech_latency_monitor.start()
         try:
             await self._session.send_realtime_input(audio_stream_end=True)
         except Exception as exc:
+            self._cancel_speech_latency("failed")
             await self._report_failure(exc)
 
     async def send_text(self, text: str) -> None:
@@ -198,6 +208,7 @@ class GeminiLiveEngine:
         if not text.strip():
             return
 
+        self._cancel_speech_latency("cancelled")
         self._output_transcript.clear()
         await self._set_status("thinking")
         await self._emit(events.event("agent.transcript", text=text, final=True))
@@ -270,6 +281,7 @@ class GeminiLiveEngine:
             if not isinstance(data, bytes) or not mime_type.startswith("audio/pcm"):
                 continue
             if data:
+                self._record_first_audio_latency()
                 await self._set_status("speaking")
                 await self._call(self.on_audio, data)
                 self._publish(EngineEvent(kind="audio", pcm=data))
@@ -309,6 +321,21 @@ class GeminiLiveEngine:
         if not final:
             await self._set_status("listening")
 
+    def _record_first_audio_latency(self) -> None:
+        if self._speech_ended_at is None or self._speech_latency_monitor is None:
+            return
+        duration_ms = (time.perf_counter() - self._speech_ended_at) * 1000
+        monitor, self._speech_latency_monitor = self._speech_latency_monitor, None
+        self._speech_ended_at = None
+        monitor.record_metric("Gemini Live end-of-speech to first audio", duration_ms)
+        monitor.finish()
+
+    def _cancel_speech_latency(self, outcome: str = "cancelled") -> None:
+        monitor, self._speech_latency_monitor = self._speech_latency_monitor, None
+        self._speech_ended_at = None
+        if monitor is not None:
+            monitor.finish(outcome)
+
     def _update_resumption_handle(self, update: Any) -> None:
         if update is None:
             return
@@ -328,6 +355,7 @@ class GeminiLiveEngine:
     async def _report_failure(self, error: BaseException) -> None:
         was_available = self.available
         self.available = False
+        self._cancel_speech_latency("failed")
         from .gemini_live_support import classify_live_error
 
         classification = classify_live_error(error)

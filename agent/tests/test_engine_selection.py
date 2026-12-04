@@ -45,7 +45,7 @@ class FakeGeminiEngine:
 
     def __init__(
         self, *, emit=None, selected=False, on_unavailable=None, on_audio=None,
-        on_interruption=None, on_input_complete=None, on_turn_complete=None,
+        on_interruption=None, on_input_complete=None, on_turn_complete=None, model=None,
     ):
         self.emit = emit
         self.selected = selected
@@ -56,7 +56,7 @@ class FakeGeminiEngine:
         self.on_turn_complete = on_turn_complete
         self.available = False
         self.unavailable_reason = None
-        self.model = "fake-live-model"
+        self.model = model or "fake-live-model"
         self.stopped = 0
         self.text = []
         type(self).instances.append(self)
@@ -144,6 +144,7 @@ class FakeVoice:
 
 
 def install_fakes(monkeypatch, tmp_path, *, api_key="unit-test-key", use_real_hub=False):
+    monkeypatch.delenv("MYAGENT_GEMINI_LIVE_MODEL", raising=False)
     local = FakeLocalEngine()
     FakeGeminiEngine.instances = []
     FakeGeminiEngine.start_available = True
@@ -175,13 +176,8 @@ async def _no_op():
     return None
 
 
-def test_default_engine_stays_local_without_reading_gemini_key(monkeypatch, tmp_path):
+def test_default_engine_stays_local_and_does_not_connect_to_gemini(monkeypatch, tmp_path):
     local, prefs, sent = install_fakes(monkeypatch, tmp_path)
-
-    def key_must_not_be_checked():
-        raise AssertionError("default local mode must not check Gemini credentials")
-
-    monkeypatch.setattr(server, "api_key_from_environment", key_must_not_be_checked)
     asyncio.run(server.select_voice_engine(prefs.values["voice_engine"]))
 
     assert prefs.values["voice_engine"] == "local"
@@ -190,6 +186,7 @@ def test_default_engine_stays_local_without_reading_gemini_key(monkeypatch, tmp_
     assert FakeGeminiEngine.instances == []
     assert sent[-1]["type"] == "engine.status"
     assert sent[-1]["payload"]["state"] == "local"
+    assert sent[-1]["payload"]["key_present"] is True
 
 
 def test_selected_gemini_connects_and_reports_google_data_sharing(monkeypatch, tmp_path):
@@ -209,7 +206,8 @@ def test_selected_gemini_connects_and_reports_google_data_sharing(monkeypatch, t
             "state": "connected",
             "data_shared": True,
             "audio_streaming": False,
-            "model": "fake-live-model",
+            "key_present": True,
+            "model": "gemini-3.8-live",
             "reason": None,
         },
     }
@@ -237,6 +235,7 @@ def test_gemini_selection_falls_back_with_explicit_reason(monkeypatch, tmp_path,
     assert local.started == 1
     status = next(event for event in sent if event["type"] == "engine.status" and event["payload"]["state"] == "fallback")
     assert status["payload"]["reason"] == expected
+    assert status["payload"]["key_present"] is bool(api_key)
     assert any(event["type"] == "error" for event in sent)
     assert all("unit-test-key" not in repr(event) for event in sent)
     if not api_key:
@@ -315,14 +314,43 @@ def test_switching_back_closes_google_data_sharing(monkeypatch, tmp_path):
     )
 
 
-def test_voice_engine_preference_persists_only_allowed_values(tmp_path):
+def test_voice_engine_preference_persists_only_allowed_values(monkeypatch, tmp_path):
+    monkeypatch.delenv("MYAGENT_GEMINI_LIVE_MODEL", raising=False)
     prefs_file = tmp_path / "prefs.json"
     prefs = Prefs(prefs_file)
     assert prefs.values["voice_engine"] == "local"
+    assert prefs.values["gemini_live_model"] == "gemini-3.8-live"
     assert prefs.set("voice_engine", "gemini_live")
     assert not prefs.set("voice_engine", "third_party")
+    assert prefs.set("gemini_live_model", "gemini-3.8-live-preview")
+    assert not prefs.set("gemini_live_model", "invalid model")
     assert Prefs(prefs_file).values["voice_engine"] == "gemini_live"
+    assert Prefs(prefs_file).values["gemini_live_model"] == "gemini-3.8-live-preview"
     assert "GEMINI_API_KEY" not in prefs_file.read_text(encoding="utf-8")
+
+
+def test_gemini_model_environment_value_is_the_unset_preference_default(monkeypatch, tmp_path):
+    monkeypatch.setenv("MYAGENT_GEMINI_LIVE_MODEL", "gemini-3.8-live-preview")
+    assert Prefs(tmp_path / "prefs.json").values["gemini_live_model"] == "gemini-3.8-live-preview"
+
+
+def test_changing_live_model_reconnects_with_persisted_value(monkeypatch, tmp_path):
+    local, prefs, _sent = install_fakes(monkeypatch, tmp_path)
+    asyncio.run(server.select_voice_engine("gemini_live"))
+    old_live = FakeGeminiEngine.instances[0]
+
+    asyncio.run(server._handle("prefs.set", {
+        "key": "gemini_live_model",
+        "value": "gemini-3.8-live-preview",
+    }))
+
+    new_live = FakeGeminiEngine.instances[1]
+    assert old_live.stopped == 1
+    assert new_live.model == "gemini-3.8-live-preview"
+    assert server.engine is new_live
+    assert server.engine_name == "gemini_live"
+    assert local.started == 0
+    assert prefs.values["gemini_live_model"] == new_live.model
 
 
 def test_websocket_never_sends_gemini_api_key(monkeypatch, tmp_path):
@@ -368,4 +396,10 @@ def test_websocket_never_sends_gemini_api_key(monkeypatch, tmp_path):
             serialized = repr(initial + observed)
             assert "renderer-must-not-see-this" not in serialized
             assert "api_key" not in serialized.lower()
+            status = next(
+                event for event in observed
+                if event["type"] == "engine.status" and event["payload"]["state"] == "connected"
+            )
+            assert status["payload"]["key_present"] is True
+            assert isinstance(status["payload"]["key_present"], bool)
             assert local.started == 1

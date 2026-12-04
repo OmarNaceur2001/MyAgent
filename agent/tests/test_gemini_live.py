@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from types import SimpleNamespace
 
 import myagent_agent.gemini_live as live_module
@@ -241,6 +242,45 @@ def test_send_text_and_pcm_use_live_realtime_input(monkeypatch):
         await engine.stop()
 
     asyncio.run(go())
+
+
+def test_records_end_of_speech_to_first_audio_latency(monkeypatch, caplog):
+    async def go():
+        class GatedSession(FakeSession):
+            def __init__(self):
+                super().__init__([make_response(audio=b"\x01\x00")])
+                self.release = asyncio.Event()
+
+            async def receive(self):
+                await self.release.wait()
+                async for response in super().receive():
+                    yield response
+
+        audio_received = asyncio.Event()
+        session = GatedSession()
+        client = FakeClient(session)
+        monkeypatch.setattr(live_module, "api_key_from_environment", lambda: "unit-test-key")
+        engine = GeminiLiveEngine(
+            selected=True,
+            client_factory=lambda **_kwargs: client,
+            types_module=FakeTypes,
+            on_audio=lambda _pcm: audio_received.set(),
+        )
+        await engine.start()
+        await engine.send_audio(b"\x00\x00" * 4)
+        await engine.end_audio()
+        session.release.set()
+        await asyncio.wait_for(audio_received.wait(), timeout=1)
+        await engine.stop()
+
+    with caplog.at_level(logging.INFO, logger="myagent.performance"):
+        asyncio.run(go())
+
+    assert any(
+        "Gemini Live end-of-speech to first audio:" in record.getMessage()
+        and "execution_id=" in record.getMessage()
+        for record in caplog.records
+    )
 
 
 def test_audio_lifecycle_callbacks_cover_input_completion_and_barge_in(monkeypatch):

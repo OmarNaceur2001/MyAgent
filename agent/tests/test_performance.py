@@ -25,6 +25,23 @@ def test_workflow_records_successful_async_stage(caplog):
     assert all("success-1" in message for message in messages)
 
 
+def test_workflow_records_point_in_time_latency_metric(caplog):
+    monitor = PerformanceMonitor("latency-1")
+
+    with caplog.at_level("INFO", logger="myagent.performance"):
+        monitor.start()
+        monitor.record_metric("Gemini Live end-of-speech to first audio", 42.5)
+        monitor.finish()
+
+    message = next(
+        record.getMessage()
+        for record in caplog.records
+        if "Gemini Live end-of-speech to first audio" in record.getMessage()
+    )
+    assert "42.500 ms" in message
+    assert "latency-1" in message
+
+
 def test_workflow_records_failed_stage_and_propagates_exception(caplog):
     async def go():
         monitor = PerformanceMonitor("failure-1")

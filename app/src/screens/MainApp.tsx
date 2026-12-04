@@ -20,6 +20,7 @@ const TABS: { id: Tab; label: string; Icon: typeof House }[] = [
 export function MainApp() {
   const [tab, setTab] = useState<Tab>("home");
   const connected = useMyAgent((s) => s.connected);
+  const error = useMyAgent((s) => s.error);
   const coins = useMyAgent((s) => s.stats.coins);
   const timerRunning = useMyAgent((s) => s.timer?.status === "running");
   const taskId = useMyAgent((s) => s.task?.id);
@@ -27,6 +28,11 @@ export function MainApp() {
   useEffect(() => {
     if (taskId) setTab("talk");
   }, [taskId]);
+  useEffect(() => {
+    if (!error) return;
+    const timer = window.setTimeout(() => useMyAgent.setState({ error: null }), 8000);
+    return () => window.clearTimeout(timer);
+  }, [error]);
   // Esc: stop whatever MyAgent is doing (talking, listening, a task)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -42,6 +48,18 @@ export function MainApp() {
 
   return (
     <div className="app">
+      {error && (
+        <div className="error-toast" role="alert">
+          <span>{error}</span>
+          <button
+            type="button"
+            aria-label="Dismiss error"
+            onClick={() => useMyAgent.setState({ error: null })}
+          >
+            ×
+          </button>
+        </div>
+      )}
       <nav className="rail" aria-label="Sections">
         <div className="wordmark" aria-label="MyAgent">
           <span className="wordmark-dot" data-on={connected} />

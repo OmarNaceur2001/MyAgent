@@ -2,28 +2,28 @@
 
 Branch: `feat/mark-integratio`
 
-Baseline after committed phase 3c: agent tests **222 passed, 1 skipped**;
-`app` typecheck passed.
+Phase 3d validation: agent tests **226 passed, 1 skipped**; `app` typecheck
+passed; `git diff --check` passed.
 
 ## Current phase
 
-- [ ] Phase 3d — Engine UX (in progress)
-- [ ] Stop at Gate 1 and present the headphones/manual test checklist
+- [x] Phase 3d — Engine UX
+- [x] Stop at Gate 1 and present the headphones/manual test checklist; wait for `continue`
 
 ## Roadmap
 
 ### Phase 3d — Engine UX
 
-- [ ] Add Settings → Voice controls for local/Gemini engine selection and model.
-- [ ] Show key-present status only; never expose or persist the key in the UI.
-- [ ] Show engine status/reason and persistent session-open/audio-sharing indicators.
-- [ ] Surface engine fallback and error messages as UI toasts.
-- [ ] Route Gemini playback through the same selected output device as local TTS.
-- [ ] Confirm Omar reacts to listening, thinking, and speaking events.
-- [ ] Record end-of-speech to first-audio latency in `PerformanceMonitor`.
-- [ ] Run agent tests, app typecheck, and `git diff --check`.
-- [ ] Update event/docs/decision records and commit phase 3d.
-- [ ] **Gate 1:** stop and provide a headphones test checklist; wait for `continue`.
+- [x] Add Settings → Voice controls for local/Gemini engine selection and model.
+- [x] Show key-present status only; never expose or persist the key in the UI.
+- [x] Show engine status/reason and persistent session-open/audio-sharing indicators.
+- [x] Surface engine fallback and error messages as UI toasts.
+- [x] Route Gemini playback through the same current PortAudio default output as local TTS.
+- [x] Confirm Omar reacts to listening, thinking, and speaking events via existing `agent.status`.
+- [x] Record end-of-speech to first-audio latency in `PerformanceMonitor`.
+- [x] Run agent tests, app typecheck, and `git diff --check`.
+- [x] Update event/docs/decision records and commit phase 3d.
+- [x] **Gate 1:** stop and provide a headphones test checklist; wait for `continue`.
 
 ### Phase 4 — Safety foundation (no new powers)
 
@@ -100,6 +100,10 @@ Baseline after committed phase 3c: agent tests **222 passed, 1 skipped**;
 
 ## Decisions and known issues
 
-- No implementation decisions for phase 3d have been made yet.
+- The Live model preference is persisted; `MYAGENT_GEMINI_LIVE_MODEL` supplies
+  the initial default. Changing it while Live is selected reconnects the session.
+- The renderer receives only a key-present boolean. Current local and Gemini
+  playback both use the PortAudio default output; headphones are recommended.
+- Echo cancellation/guarding remains deferred. No phase 4+ work has started.
 - Continue to use Gemini 3.8 Live semantics; keep the local pipeline as default.
 - No migration guide was present at `docs/refs/migration.md`.

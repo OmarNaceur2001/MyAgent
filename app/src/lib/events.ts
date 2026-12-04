@@ -80,6 +80,7 @@ export type AgentEvent =
         state: "local" | "connecting" | "connected" | "fallback" | "closed";
         data_shared: boolean;
         audio_streaming: boolean;
+        key_present: boolean;
         model?: string | null;
         reason?: string | null;
       };
@@ -91,7 +92,9 @@ export type Prefs = {
   wake_word: boolean;
   speak_replies: boolean;
   voice_engine: "local" | "gemini_live";
+  gemini_live_model: string;
 };
+export type EngineStatus = Extract<AgentEvent, { type: "engine.status" }>["payload"];
 export type ResourceGrant = { path: string; read: boolean; write: boolean };
 
 export type CommandName =

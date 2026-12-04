@@ -55,6 +55,15 @@ class PerformanceMonitor:
                 outcome,
             )
 
+    def record_metric(self, name: str, duration_ms: float) -> None:
+        """Record a point-in-time latency measurement for this workflow."""
+        log.info(
+            "[PERFORMANCE] %s: %.3f ms execution_id=%s",
+            name,
+            duration_ms,
+            self.execution_id,
+        )
+
     def finish(self, outcome: str = "completed") -> None:
         if self._finished:
             return

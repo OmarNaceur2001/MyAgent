@@ -33,12 +33,12 @@ Keep the three in sync when adding an event.
 | `timer.done` | `{ kind, label, next_kind? }` | a timer/phase finished |
 | `stats` | `{ focus_minutes_today, sessions_today, coins }` | on connect and after a focus session |
 | `agent.wake` | `{}` | MyAgent heard “Hey MyAgent” |
-| `prefs` | `{ wake_word, speak_replies, voice_engine }` | on connect and after a change; `voice_engine` is `local` (default) or `gemini_live` |
+| `prefs` | `{ wake_word, speak_replies, voice_engine, gemini_live_model }` | on connect and after a change; `voice_engine` is `local` (default) or `gemini_live`; `gemini_live_model` defaults to `MYAGENT_GEMINI_LIVE_MODEL` or `gemini-3.8-live` |
 | `resource.permissions` | `{ grants: [{ path, read, write }] }` | on connect and after folder-permission changes |
 | `game.open` | `{ game }` | open a game on MyAgent's stage: `tictactoe` `rps` `memory` |
 | `music.playing` | `{ title, query }` | a song was opened on YouTube (MyAgent dances for a bit) |
 | `error` | `{ message }` | a command failed |
-| `engine.status` | `{ engine, state, data_shared, audio_streaming, model?, reason? }` | local/Gemini engine selection, fallback, or closure. `data_shared: true` means a Gemini Live session is open and conversation text is sent to Google; `audio_streaming: true` means microphone audio is actively being sent. Fallback reasons include `no_key`, `rejected_key`, `unknown_model`, `quota`, and `network`. |
+| `engine.status` | `{ engine, state, data_shared, audio_streaming, key_present, model?, reason? }` | local/Gemini engine selection, fallback, or closure. `data_shared: true` means a Gemini Live session is open and conversation text is sent to Google; `audio_streaming: true` means microphone audio is actively being sent; `key_present` is only a boolean. Fallback reasons include `no_key`, `rejected_key`, `unknown_model`, `quota`, and `network`. |
 
 `Timer`:
 ```json
@@ -64,7 +64,7 @@ The agent does **not** send a tick every second. The UI counts down locally from
 | `timer.pause` · `timer.resume` · `timer.stop` · `timer.skip` | `{}` |
 | `voice.start` · `voice.stop` | `{}`: start listening; recording stops by itself when you stop talking (`voice.stop` = stop now) |
 | `voice.hush` | `{}`: stop speaking |
-| `prefs.set` | `{ key, value }`: `wake_word` or `speak_replies` (booleans), saved in `agent/data/prefs.json` |
+| `prefs.set` | `{ key, value }`: `wake_word` or `speak_replies` (booleans), `voice_engine` (`local` or `gemini_live`), or `gemini_live_model` (model ID); saved in `agent/data/prefs.json`. The API key is never part of preferences. |
 | `resources.list` | `{}`: request the current folder grants |
 | `resources.grant` | `{ path, read, write }`: add a folder selected with the native Electron folder picker |
 | `resources.update` | `{ path, read?, write? }`: change one or both permissions |

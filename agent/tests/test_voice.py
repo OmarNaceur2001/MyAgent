@@ -312,11 +312,17 @@ def test_greeting_said_into_mic_is_dropped():
     asyncio.run(go())
 
 
-def test_prefs_persist(tmp_path):
+def test_prefs_persist(monkeypatch, tmp_path):
+    monkeypatch.delenv("MYAGENT_GEMINI_LIVE_MODEL", raising=False)
     from myagent_agent.prefs import Prefs
 
     p = Prefs(tmp_path / "prefs.json")
-    assert p.values == {"wake_word": True, "speak_replies": True, "voice_engine": "local"}
+    assert p.values == {
+        "wake_word": True,
+        "speak_replies": True,
+        "voice_engine": "local",
+        "gemini_live_model": "gemini-3.8-live",
+    }
     assert p.set("wake_word", False)
     assert not p.set("wake_word", "nope") and not p.set("unknown", True)
     assert Prefs(tmp_path / "prefs.json").values["wake_word"] is False

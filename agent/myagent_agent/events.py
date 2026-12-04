@@ -38,6 +38,7 @@ def engine_status(
     *,
     data_shared: bool,
     audio_streaming: bool = False,
+    key_present: bool = False,
     model: str | None = None,
     reason: str | None = None,
 ) -> dict[str, Any]:
@@ -47,6 +48,7 @@ def engine_status(
         state=state,
         data_shared=data_shared,
         audio_streaming=audio_streaming,
+        key_present=key_present,
         model=model,
         reason=reason,
     )

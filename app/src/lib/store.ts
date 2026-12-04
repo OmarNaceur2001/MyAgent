@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { BEAT_MS, type Beat, type BeatCue, type Mood } from "../character";
 import { agent } from "./agent";
-import type { AgentEvent, AgentState, ComputerState, Features, GameId, PlanStep, Prefs, StepStatus, Stats, Timer, Tone, ResourceGrant } from "./events";
+import type { AgentEvent, AgentState, ComputerState, EngineStatus, Features, GameId, PlanStep, Prefs, StepStatus, Stats, Timer, Tone, ResourceGrant } from "./events";
 import { sfx } from "./sfx";
 import { greetingFor, pick, type Situation } from "./personality";
 
@@ -28,6 +28,7 @@ type State = {
   confirm: { request_id: string; action: string; details: string } | null;
   game: GameId | null;
   prefs: Prefs | null;
+  engineStatus: EngineStatus | null;
   resourceGrants: ResourceGrant[];
   computer: ComputerState | null;
   music: { title: string; until: number } | null;
@@ -53,6 +54,7 @@ export const useMyAgent = create<State>(() => ({
   confirm: null,
   game: null,
   prefs: null,
+  engineStatus: null,
   resourceGrants: [],
   computer: null,
   music: null,
@@ -200,6 +202,9 @@ function apply(e: AgentEvent) {
     case "error":
       set({ error: e.payload.message });
       react("confused");
+      break;
+    case "engine.status":
+      set({ engineStatus: e.payload });
       break;
   }
 }
