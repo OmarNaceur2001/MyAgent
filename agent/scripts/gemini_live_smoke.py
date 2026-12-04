@@ -15,12 +15,19 @@ import time
 import wave
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable
 
-from dotenv import dotenv_values
+AGENT_ROOT = Path(__file__).resolve().parents[1]
+if str(AGENT_ROOT) not in sys.path:
+    sys.path.insert(0, str(AGENT_ROOT))
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_MODEL = "gemini-3.8-live"
+from myagent_agent.gemini_live_support import (
+    DEFAULT_MODEL,
+    api_key_from_environment,
+    error_message,
+    make_live_config,
+)
+
 OUTPUT_PATH = Path(__file__).resolve().parent / "out" / "gemini_live_smoke.wav"
 PROMPT = "Say hello and share one fun fact about octopuses."
 AUDIO_SAMPLE_RATE = 24_000
@@ -31,27 +38,6 @@ class SmokeResult:
     transcript: str
     first_audio_seconds: float | None
     audio: bytes
-
-
-def api_key_from_environment(
-    environ: Mapping[str, str] | None = None,
-    env_file: Path = PROJECT_ROOT / ".env",
-) -> str:
-    """Prefer process environment values to the repository .env file."""
-    values = os.environ if environ is None else environ
-    key = str(values.get("GEMINI_API_KEY") or "").strip()
-    if key:
-        return key
-    return str(dotenv_values(env_file).get("GEMINI_API_KEY") or "").strip()
-
-
-def make_live_config(types: Any) -> Any:
-    """Create the 3.8 Live audio/transcription config without newer fields."""
-    return types.LiveConnectConfig(
-        response_modalities=[types.Modality.AUDIO],
-        input_audio_transcription=types.AudioTranscriptionConfig(),
-        output_audio_transcription=types.AudioTranscriptionConfig(),
-    )
 
 
 def _audio_bytes(data: Any) -> bytes:
@@ -121,60 +107,6 @@ def save_audio(path: Path, audio: bytes) -> None:
         wav_file.setsampwidth(2)
         wav_file.setframerate(AUDIO_SAMPLE_RATE)
         wav_file.writeframes(audio)
-
-
-def _status_code(error: BaseException) -> int | None:
-    for attribute in ("code", "status_code", "status"):
-        value = getattr(error, attribute, None)
-        try:
-            parsed = int(value)
-        except (TypeError, ValueError):
-            continue
-        if parsed in (400, 401, 403, 404, 408, 429) or 500 <= parsed <= 599:
-            return parsed
-    return None
-
-
-def error_message(error: BaseException) -> str:
-    """Return a fixed, one-line diagnostic without exposing exception contents."""
-    code = _status_code(error)
-    details = " ".join(
-        str(getattr(error, attr, "") or "")
-        for attr in ("status", "message", "reason")
-    ).casefold()
-
-    if code in (401, 403) or any(
-        phrase in details for phrase in ("api_key_invalid", "invalid api key", "api key not valid")
-    ):
-        return "Error: Gemini rejected the API key."
-    if code == 404 or any(
-        phrase in details for phrase in ("model not found", "is not found", "unknown model", "not_found")
-    ):
-        return "Error: Gemini Live model was not found or is unavailable."
-    if code == 429 or any(
-        phrase in details for phrase in ("resource_exhausted", "quota", "rate limit")
-    ):
-        return "Error: Gemini API quota is exhausted or rate-limited."
-
-    try:
-        import httpx
-
-        if isinstance(error, (httpx.NetworkError, httpx.TimeoutException)):
-            return "Error: network failure while connecting to Gemini."
-    except ImportError:
-        pass
-
-    error_type = type(error).__name__.casefold()
-    if any(token in error_type for token in ("connect", "timeout", "network", "transport")):
-        return "Error: network failure while connecting to Gemini."
-    if any(
-        phrase in details
-        for phrase in ("connection", "connecterror", "timed out", "timeout", "network", "dns")
-    ):
-        return "Error: network failure while connecting to Gemini."
-    if isinstance(error, (ConnectionError, TimeoutError, OSError)):
-        return "Error: network failure while connecting to Gemini."
-    return "Error: Gemini Live smoke test failed."
 
 
 def _model_name(model: Any) -> str:

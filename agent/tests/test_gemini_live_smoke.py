@@ -4,11 +4,13 @@ import asyncio
 import wave
 from types import SimpleNamespace
 
-from scripts.gemini_live_smoke import (
-    AUDIO_SAMPLE_RATE,
+from myagent_agent.gemini_live_support import (
     api_key_from_environment,
     error_message,
     make_live_config,
+)
+from scripts.gemini_live_smoke import (
+    AUDIO_SAMPLE_RATE,
     receive_smoke_reply,
     save_audio,
 )
@@ -90,6 +92,31 @@ def test_live_config_uses_audio_and_both_transcriptions_only():
         "input_audio_transcription": "transcription",
         "output_audio_transcription": "transcription",
     }
+
+
+def test_live_config_adds_resumption_only_when_requested():
+    class FakeTypes:
+        class Modality:
+            AUDIO = "AUDIO"
+
+        @staticmethod
+        def AudioTranscriptionConfig():
+            return "transcription"
+
+        @staticmethod
+        def SessionResumptionConfig(**kwargs):
+            return kwargs
+
+        @staticmethod
+        def LiveConnectConfig(**kwargs):
+            return kwargs
+
+    config = make_live_config(
+        FakeTypes,
+        enable_session_resumption=True,
+        session_resumption_handle="in-memory-handle",
+    )
+    assert config["session_resumption"] == {"handle": "in-memory-handle"}
 
 
 def test_environment_api_key_takes_precedence_without_logging(tmp_path):

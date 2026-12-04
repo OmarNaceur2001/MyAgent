@@ -130,6 +130,24 @@ Do not set `thinking_level`, `thinking_config`, `thinking_budget`, or affective
 dialog fields. Do not enable the Gemini Live translate model or use
 `gemini-3.5-transcribe-live` as the conversation engine.
 
+### Phase 3a event mapping and deferred events
+
+The current MyAgent event contract can carry the phase 3a updates without new
+event types:
+
+- input transcription (interim and final) uses `agent.transcript` with its
+  existing `final` boolean;
+- output transcription uses `agent.message` once the Live turn completes;
+- listening, thinking, speaking, and failure state use `agent.status`;
+- classified failures use the existing `error` event;
+- PCM output is delivered to the engine's audio callback, not over WebSocket.
+
+Two events would improve later UI integration but are intentionally deferred:
+`live.interrupted` would let the UI clear queued playback immediately, and
+`engine.state` would expose Live availability/reconnection state so the UI or
+caller can present local-engine fallback explicitly. Until those are added,
+callers use the engine's `available` property and `EngineEvent(kind="interrupted")`.
+
 The session system instruction should be assembled once from the same
 `SYSTEM_PROMPT` and resource/computer-control context used by `Brain`, so
 pipeline and Gemini modes receive the same operating rules. Gemini function
