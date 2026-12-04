@@ -50,6 +50,7 @@ class FakeGeminiEngine:
     def __init__(
         self, *, emit=None, selected=False, on_unavailable=None, on_audio=None,
         on_interruption=None, on_input_complete=None, on_turn_complete=None, model=None,
+        tool_declarations=None, system_instruction=None,
     ):
         self.emit = emit
         self.selected = selected
@@ -58,6 +59,8 @@ class FakeGeminiEngine:
         self.on_interruption = on_interruption
         self.on_input_complete = on_input_complete
         self.on_turn_complete = on_turn_complete
+        self.tool_declarations = tool_declarations or []
+        self.system_instruction = system_instruction
         self.available = False
         self.unavailable_reason = None
         self.model = model or "fake-live-model"
@@ -92,6 +95,9 @@ class FakeGeminiEngine:
 
 class FakeBrain:
     busy = False
+
+    def system_prompt(self, **_kwargs):
+        return "Safe system prompt"
 
     async def cancel(self):
         return False
@@ -179,6 +185,7 @@ def install_fakes(
     monkeypatch.setattr(server, "local_engine", local)
     monkeypatch.setattr(server, "engine", local)
     monkeypatch.setattr(server, "engine_name", "local")
+    monkeypatch.setattr(server, "live_tool_dispatcher", None)
     monkeypatch.setattr(server, "local_engine_started", False)
     monkeypatch.setattr(server, "engine_status", server.events.engine_status("local", "local", data_shared=False))
     monkeypatch.setattr(server, "voice", FakeVoice())

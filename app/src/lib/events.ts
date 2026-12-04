@@ -86,7 +86,9 @@ export type AgentEvent =
         model?: string | null;
         reason?: string | null;
       };
-    };
+    }
+  | { type: "live.tool_call"; payload: { call_id: string; name: string; behavior: "BLOCKING" | "NON_BLOCKING" } }
+  | { type: "live.tool_result"; payload: { call_id: string; name: string; ok: boolean; summary: string } };
 
 export type GameId = "tictactoe" | "rps" | "memory";
 

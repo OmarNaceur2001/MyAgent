@@ -38,8 +38,8 @@ class GeminiLiveEngine:
         "audio_in": True,
         "audio_out": True,
         "barge_in": True,
-        "native_tools": False,
-        "non_blocking_tools": False,
+        "native_tools": True,
+        "non_blocking_tools": True,
     }
 
     def __init__(
@@ -55,6 +55,8 @@ class GeminiLiveEngine:
         on_interruption: LifecycleCallback | None = None,
         on_input_complete: LifecycleCallback | None = None,
         on_turn_complete: LifecycleCallback | None = None,
+        tool_declarations: list[dict[str, Any]] | None = None,
+        system_instruction: str | None = None,
     ) -> None:
         self.emit = emit or (lambda _event: None)
         self.on_audio = on_audio or (lambda _pcm: None)
@@ -63,6 +65,13 @@ class GeminiLiveEngine:
         self.on_interruption = on_interruption
         self.on_input_complete = on_input_complete
         self.on_turn_complete = on_turn_complete
+        self.tool_declarations = list(tool_declarations or [])
+        self.system_instruction = system_instruction
+        self._tool_behaviors = {
+            declaration["name"]: declaration.get("behavior", "BLOCKING")
+            for declaration in self.tool_declarations
+            if declaration.get("name")
+        }
         self.model = model or os.environ.get("MYAGENT_GEMINI_LIVE_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
         self.available = False
         self.unavailable_reason: str | None = None
@@ -122,6 +131,8 @@ class GeminiLiveEngine:
                 self._types,
                 enable_session_resumption=True,
                 session_resumption_handle=self._resumption_handle,
+                system_instruction=self.system_instruction,
+                tools=self._make_tools(),
             )
             self._session_context = self._client.aio.live.connect(
                 model=self.model,
@@ -225,8 +236,24 @@ class GeminiLiveEngine:
         name: str,
         result: str,
         ok: bool,
+        will_continue: bool = False,
     ) -> None:
-        raise NotImplementedError("Gemini Live tool support is not implemented.")
+        if not self.available or self._session is None:
+            raise RuntimeError("Gemini Live engine is unavailable.")
+        is_ask = result.startswith("Outcome=ask.")
+        response = {"output": result} if ok or is_ask else {"error": result}
+        try:
+            function_response = self._types.FunctionResponse(
+                id=call_id,
+                name=name,
+                response=response,
+                will_continue=will_continue,
+            )
+            await self._session.send_tool_response(
+                function_responses=[function_response]
+            )
+        except Exception as exc:
+            await self._report_failure(exc)
 
     async def interrupt(self) -> None:
         # Live cancels generated output when new realtime audio interrupts it.
@@ -258,6 +285,29 @@ class GeminiLiveEngine:
 
     async def _handle_message(self, message: Any) -> None:
         self._update_resumption_handle(getattr(message, "session_resumption_update", None))
+        tool_call = getattr(message, "tool_call", None)
+        for function_call in getattr(tool_call, "function_calls", ()) or ():
+            call_id = str(getattr(function_call, "id", "") or "")
+            name = str(getattr(function_call, "name", "") or "")
+            arguments = getattr(function_call, "args", {})
+            valid_arguments = isinstance(arguments, dict)
+            if not call_id or not name:
+                await self._emit(events.error("Gemini Live returned an invalid tool call."))
+                continue
+            if not valid_arguments:
+                arguments = {}
+            behavior = self._tool_behaviors.get(name, "BLOCKING")
+            await self._emit(events.live_tool_call(call_id, name, behavior))
+            self._publish(
+                EngineEvent(
+                    kind="tool_call",
+                    call_id=call_id,
+                    name=name,
+                    arguments=arguments,
+                    behavior=behavior,
+                    ok=valid_arguments,
+                )
+            )
         content = getattr(message, "server_content", None)
         if content is None:
             return
@@ -393,6 +443,25 @@ class GeminiLiveEngine:
 
     def _publish(self, item: EngineEvent) -> None:
         self._events.put_nowait(item)
+
+    def _make_tools(self) -> list[Any]:
+        if not self.tool_declarations:
+            return []
+        declarations = []
+        for declaration in self.tool_declarations:
+            behavior_name = declaration.get("behavior", "BLOCKING")
+            behavior = getattr(self._types.Behavior, behavior_name, None)
+            if behavior is None:
+                behavior = self._types.Behavior.BLOCKING
+            declarations.append(
+                self._types.FunctionDeclaration(
+                    name=declaration["name"],
+                    description=declaration["description"],
+                    parameters_json_schema=declaration["parameters"],
+                    behavior=behavior,
+                )
+            )
+        return [self._types.Tool(function_declarations=declarations)]
 
     async def _stop_receiver(self) -> None:
         task = self._receiver_task

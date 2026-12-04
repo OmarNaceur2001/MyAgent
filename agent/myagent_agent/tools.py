@@ -26,7 +26,7 @@ import httpx
 from . import events
 from .desktop_apps import launch_allowed_app
 from .resources import ResourcePermissions
-from .safety import Outcome, SafetyError
+from .safety import Outcome, SafetyError, untrusted_data
 from .permissions import CapabilityPermissions
 
 Handler = Callable[[dict], Awaitable[Outcome]]
@@ -203,7 +203,8 @@ class Toolbox:
             self._open(f"https://www.youtube.com/watch?v={video_id}")
             if self.emit:
                 await self.emit(events.event("music.playing", title=title or query, query=query))
-            return f"Playing “{title or query}” on YouTube"
+            safe_title = untrusted_data(title or query, "YouTube title")
+            return f"Playing “{safe_title}” on YouTube"
         # couldn't resolve a video: show the search page instead of failing
         self._open(f"https://www.youtube.com/results?search_query={quote_plus(query)}")
         return f"I couldn't pick a video, so I opened YouTube results for '{query}'"

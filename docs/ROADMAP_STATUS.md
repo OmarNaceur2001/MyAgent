@@ -8,12 +8,17 @@ passed; `git diff --check` passed.
 Phase 4 validation: agent tests **245 passed, 1 skipped**; `app` typecheck,
 `git diff --check`, and Electron JavaScript syntax checks passed.
 
+Phase 5 validation: agent tests **252 passed, 1 skipped**; `app` typecheck and
+`git diff --check` passed. Installed Google SDK config/function-response
+construction was checked locally without a key or network.
+
 ## Current phase
 
 - [x] Phase 3d — Engine UX
 - [x] Gate 1 passed by user instruction: `run`
 - [x] Phase 4 — Safety foundation
-- [ ] Phase 5 — Tool bridge (in progress)
+- [x] Phase 5 — Tool bridge
+- [ ] Gate 2 — awaiting manual voice/tool/confirmation/PANIC checks
 
 ## Roadmap
 
@@ -44,11 +49,11 @@ Phase 4 validation: agent tests **245 passed, 1 skipped**; `app` typecheck,
 
 ### Phase 5 — Tool bridge
 
-- [ ] Convert enabled MyAgent registry entries to Gemini function declarations.
-- [ ] Dispatch through permissions and outcomes; support multiple tool calls.
-- [ ] Return final results after UI confirmation; do not block Live calls on asks.
-- [ ] Start with existing safe tools only and test cancellation/interruption.
-- [ ] Run validation and commit phase 5.
+- [x] Convert enabled MyAgent registry entries to Gemini function declarations.
+- [x] Dispatch through permissions and outcomes; support multiple tool calls.
+- [x] Return final results after UI confirmation; do not block Live calls on asks.
+- [x] Start with existing safe tools only and test cancellation/interruption.
+- [x] Run validation and commit phase 5.
 - [ ] **Gate 2:** stop with tool, T2-confirmation, and PANIC test checklist.
 
 ### Phase 6 — Computer control (default OFF)
@@ -111,6 +116,13 @@ Phase 4 validation: agent tests **245 passed, 1 skipped**; `app` typecheck,
 - The renderer receives only a key-present boolean. Current local and Gemini
   playback both use the PortAudio default output; headphones are recommended.
 - Echo cancellation/guarding remains deferred. Phase 4 is complete; phase 5
-  tool dispatch has not started yet.
+  is complete. Gemini Live declarations omit local file read/list and all
+  computer-control tools; writes/deletes require both capability and folder
+  grants plus a UI confirmation. A pending T2 call uses a NON_BLOCKING
+  continuation and is canceled on interruption, engine change, agent cancel,
+  or PANIC.
+- No real Gemini key, network, microphone, speaker, or manual Gate 2 action was
+  used in validation. Gate 2 is the next stop; wait for the user to run the
+  manual checklist before beginning Phase 6.
 - Continue to use Gemini 3.8 Live semantics; keep the local pipeline as default.
 - No migration guide was present at `docs/refs/migration.md`.

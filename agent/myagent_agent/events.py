@@ -54,6 +54,30 @@ def engine_status(
     )
 
 
+def live_tool_call(
+    call_id: str,
+    name: str,
+    behavior: str,
+) -> dict[str, Any]:
+    return event("live.tool_call", call_id=call_id, name=name, behavior=behavior)
+
+
+def live_tool_result(
+    call_id: str,
+    name: str,
+    *,
+    ok: bool,
+    summary: str,
+) -> dict[str, Any]:
+    return event(
+        "live.tool_result",
+        call_id=call_id,
+        name=name,
+        ok=ok,
+        summary=summary,
+    )
+
+
 def capability_permissions(values: dict[str, bool]) -> dict[str, Any]:
     return event("capability.permissions", permissions=values)
 

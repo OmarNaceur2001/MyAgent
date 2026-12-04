@@ -24,6 +24,10 @@ from .permissions import CapabilityPermissions
 from .tools import Toolbox
 
 Emit = Callable[[dict], Awaitable[None]]
+DeferConfirmation = Callable[
+    [str, asyncio.Future[bool], str],
+    Awaitable[None],
+]
 
 SYSTEM_PROMPT = """You are MyAgent, a small companion who lives inside {user}'s computer. You're talking with {user} right now.
 
@@ -93,6 +97,57 @@ class Brain:
         self.action_guard = action_guard or ActionGuard()
         self._task: asyncio.Task | None = None
 
+    def system_prompt(
+        self,
+        *,
+        include_computer: bool = True,
+        include_resource_paths: bool = True,
+    ) -> str:
+        system = SYSTEM_PROMPT.format(
+            user=self.user_name,
+            now=time.strftime("%A %Y-%m-%d %H:%M"),
+        )
+        resources = getattr(self.tools, "resources", None)
+        grants = resources.list() if resources is not None else []
+        if grants and include_resource_paths:
+            approved = "\n".join(
+                f"- {item['path']} (read: {'yes' if item['read'] else 'no'}, write: {'yes' if item['write'] else 'no'})"
+                for item in grants
+            )
+            system += "\n\nFolders explicitly approved by the user:\n" + approved
+        elif grants:
+            system += "\n\nLocal folder access exists, but do not disclose or enumerate folder paths. Use only a path explicitly named by the user for a declared file-write action."
+        else:
+            system += "\n\nNo local folders have been approved. Do not use local file tools; ask the user to choose a folder in Talk → Local folder access first."
+        if self.permissions is not None:
+            system += "\n\n" + self.permissions.prompt_section(
+                max_tool_calls_per_turn=self.max_tool_calls_per_turn,
+                max_repeats=self.action_guard.max_repeats,
+                max_actions_per_minute=self.action_guard.max_actions_per_minute,
+            )
+        if include_computer and self._computer_control_enabled():
+            system = system.replace(
+                "Do not use shell commands, launch arbitrary apps, alter system settings, or access a whole drive.",
+                "Do not use shell commands or access a whole drive.",
+            ) + COMPUTER_PROMPT
+        return system
+
+    def _computer_control_enabled(self) -> bool:
+        return bool(getattr(self.tools, "computer_enabled", lambda: False)()) and (
+            self.permissions is None
+            or any(
+                self.permissions.allows(name)
+                for name in (
+                    "computer_observe",
+                    "computer_reversible",
+                    "computer_confirmed",
+                    "screen_capture",
+                    "window_text",
+                    "clipboard_read",
+                )
+            )
+        )
+
     @property
     def busy(self) -> bool:
         return bool(self._task and not self._task.done())
@@ -158,38 +213,12 @@ class Brain:
                 monitor.finish(outcome)
 
     async def _run(self, request: str, task_id: str, performance: PerformanceMonitor) -> str:
-        system = SYSTEM_PROMPT.format(user=self.user_name, now=time.strftime("%A %Y-%m-%d %H:%M"))
-        resources = getattr(self.tools, "resources", None)
-        grants = resources.list() if resources is not None else []
-        if grants:
-            approved = "\n".join(
-                f"- {item['path']} (read: {'yes' if item['read'] else 'no'}, write: {'yes' if item['write'] else 'no'})"
-                for item in grants
-            )
-            system += "\n\nFolders explicitly approved by the user:\n" + approved
-        else:
-            system += "\n\nNo local folders have been approved. Do not use local file tools; ask the user to choose a folder in Talk → Local folder access first."
-        if self.permissions is not None:
-            system += "\n\n" + self.permissions.prompt_section(
-                max_tool_calls_per_turn=self.max_tool_calls_per_turn,
-                max_repeats=self.action_guard.max_repeats,
-                max_actions_per_minute=self.action_guard.max_actions_per_minute,
-            )
+        system = self.system_prompt()
         messages = [{"role": "system", "content": system}, *(self.memory.recent() if self.memory else []), {"role": "user", "content": request}]
         await self.emit(events.event("agent.plan", task_id=task_id, goal=request, steps=[]))
         any_failed = False
         tool_call_count = 0
-        computer_on = bool(getattr(self.tools, "computer_enabled", lambda: False)()) and (
-            self.permissions is None
-            or any(self.permissions.allows(name) for name in (
-                "computer_observe", "computer_reversible", "computer_confirmed",
-                "screen_capture", "window_text", "clipboard_read",
-            ))
-        )
-        if computer_on:
-            messages[0]["content"] = messages[0]["content"].replace(
-                "Do not use shell commands, launch arbitrary apps, alter system settings, or access a whole drive.",
-                "Do not use shell commands or access a whole drive.") + COMPUTER_PROMPT
+        computer_on = self._computer_control_enabled()
         step_limit = max(self.max_steps, COMPUTER_MAX_STEPS) if computer_on else self.max_steps
 
         for step in range(1, step_limit + 1):
@@ -235,6 +264,11 @@ class Brain:
         name: str,
         args: dict,
         performance: PerformanceMonitor,
+        *,
+        defer_confirmation: DeferConfirmation | None = None,
+        confirmed: bool = False,
+        skip_guard: bool = False,
+        skip_precheck: bool = False,
     ) -> tuple[str, bool]:
         tool = self.tools.tools.get(name)
         title = tool.title(args) if tool and tool.title else name
@@ -255,23 +289,31 @@ class Brain:
                 await self.emit(events.action_log(self.log.recent()))
                 return f"Outcome=failed. {exc}", False
 
-        try:
-            self.action_guard.check_and_record(name, args)
-        except SafetyError as exc:
-            await self.emit(step("failed", str(exc)))
-            with performance.measure("Action log persistence"):
-                self.log.write(name, args, False, str(exc), outcome="failed")
-            await self.emit(events.action_log(self.log.recent()))
-            return f"Outcome=failed. {exc}", False
+        if not skip_guard:
+            try:
+                self.action_guard.check_and_record(name, args)
+            except SafetyError as exc:
+                await self.emit(step("failed", str(exc)))
+                with performance.measure("Action log persistence"):
+                    self.log.write(name, args, False, str(exc), outcome="failed")
+                await self.emit(events.action_log(self.log.recent()))
+                return f"Outcome=failed. {exc}", False
 
         await self.emit(step("running"))
         await self.emit(events.status("working", title))
         try:
             question = (tool.confirm(args) if tool.confirm else title) if tool.risk == "confirm" else None
-            if tool.precheck is not None:
+            if tool.precheck is not None and not skip_precheck:
                 dynamic = await tool.precheck(args)  # may raise SafetyError to refuse outright
                 question = dynamic or question
-            if question is not None:
+            if question is not None and not confirmed:
+                if defer_confirmation is not None:
+                    request_id, future, fingerprint = self.broker.ask(title, args)
+                    await self.emit(events.confirmation(request_id, title, question, fingerprint))
+                    await self.emit(events.status("waiting_confirmation", question))
+                    await defer_confirmation(request_id, future, fingerprint)
+                    await self.emit(step("ask", "waiting for your approval"))
+                    return "Outcome=ask. I haven't done this; waiting for your approval.", False
                 with performance.measure("Confirmation wait"):
                     approved = await self._ask(title, question, args)
                 if not approved:

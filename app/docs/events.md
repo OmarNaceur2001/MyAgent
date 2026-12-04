@@ -41,6 +41,8 @@ Keep the three in sync when adding an event.
 | `music.playing` | `{ title, query }` | a song was opened on YouTube (MyAgent dances for a bit) |
 | `error` | `{ message }` | a command failed |
 | `engine.status` | `{ engine, state, data_shared, audio_streaming, key_present, model?, reason? }` | local/Gemini engine selection, fallback, or closure. `connecting` is emitted before Gemini session setup and the UI indicates setup data may be sent; `data_shared: true` means a Gemini Live session is open and conversation text is sent to Google; `audio_streaming: true` means microphone audio is actively being sent; `key_present` is only a boolean. Fallback reasons include `no_key`, `permission_not_granted`, `rejected_key`, `unknown_model`, `quota`, and `network`. |
+| `live.tool_call` | `{ call_id, name, behavior }` | Gemini issued a function call that is currently declared and enabled for the Live session; raw arguments are not broadcast |
+| `live.tool_result` | `{ call_id, name, ok, summary }` | MyAgent completed or deferred a declared Live tool call and sent its outcome to Gemini; summary follows the existing Outcome rules |
 
 `Timer`:
 ```json

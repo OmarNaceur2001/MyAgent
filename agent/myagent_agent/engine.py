@@ -1,8 +1,7 @@
 """Conversation engine interface.
 
-Phase 1 keeps the existing Whisper/Ollama/Piper pipeline behind a small
-interface. Gemini and new WebSocket events are intentionally not implemented
-here.
+The local Whisper/Ollama/Piper pipeline and optional Live engines share this
+small interface.
 """
 
 from __future__ import annotations
@@ -44,6 +43,7 @@ class Engine(Protocol):
         name: str,
         result: str,
         ok: bool,
+        will_continue: bool = False,
     ) -> None: ...
 
     async def interrupt(self) -> None: ...
@@ -101,6 +101,7 @@ class PipelineEngine:
         name: str,
         result: str,
         ok: bool,
+        will_continue: bool = False,
     ) -> None:
         # Ollama tool-call results remain owned by Brain in pipeline mode.
         return None

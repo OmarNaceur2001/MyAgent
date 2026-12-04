@@ -1,0 +1,11 @@
+Mark-LVII reference attribution
+
+The Mark-LVII project by FatihMakes (Copyright (c) 2026 FatihMakes) was
+consulted as a reference. Its license is Creative Commons
+Attribution-NonCommercial 4.0 International (CC BY-NC 4.0):
+https://creativecommons.org/licenses/by-nc/4.0/
+
+MyAgent's Live tool bridge independently implements the call-ID correlation
+idea documented in docs/PORTING_LOG.md. No Mark-LVII source code or Qt/PyQt UI
+code is included here. The CC BY-NC license prohibits commercial use of
+Mark-LVII material.

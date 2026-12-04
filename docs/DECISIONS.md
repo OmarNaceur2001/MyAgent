@@ -47,3 +47,27 @@
   not remove the previously registered shortcut.
 - Preference changes are written atomically before they take effect. If a
   PANIC reset cannot be persisted, the in-memory latch remains active.
+
+## Phase 5 — Gemini Live tool bridge
+
+- Gemini declarations are built only from currently permitted core registry
+  tools. Computer-control, folder-listing, and file-reading tools stay out of
+  the initial Live surface; local file content must not be sent to Google
+  without a separate data-sharing grant. File writes/deletes require both the
+  existing `local_files_write` permission and a writable folder grant.
+- Quick supported tools use `NON_BLOCKING`. Write/delete calls also use
+  `NON_BLOCKING` because Gemini 3.8 Live function responses support continuation:
+  MyAgent immediately sends an `Outcome=ask` response with `will_continue=true`,
+  then sends the final outcome after the UI confirmation resolves. This keeps
+  the Live receive loop responsive and never waits on the user inside the
+  function-call handler.
+- Only one T2 confirmation is exposed at once because the current UI owns one
+  confirmation card. Additional concurrent T2 calls return a failed outcome
+  without running until the outstanding decision is resolved.
+- Live tool execution reuses `Brain._execute` for permissions, rate guards,
+  confirmation, outcomes, and action logging. It does not start the local LLM
+  loop. Pending calls are cancelled on interruption, engine changes, agent
+  cancel, and PANIC.
+- The Gemini system instruction is generated from Brain's safety/capability
+  prompt without disclosing local folder paths or computer-control context
+  that the Live engine cannot use.

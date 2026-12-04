@@ -175,16 +175,15 @@ The adapter should transform each enabled `Tool` to one Gemini declaration:
 types.FunctionDeclaration(
     name=tool.name,
     description=tool.description,
-    parameters=tool.parameters,
+    parameters_json_schema=tool.parameters,
     behavior=behavior,
 )
 ```
 
 Keep JSON Schema object shape, required fields, enums, and descriptions. Do not
-rename or duplicate tool names. Rebuild declarations when computer-control mode
-changes or resources are updated, using Live session context/tool updates if the
-SDK supports them; otherwise reconnect once with the rebuilt system instruction
-and declaration set.
+rename or duplicate tool names. Rebuild declarations when permissions or
+resource grants are updated; reconnect with the rebuilt system instruction and
+declaration set.
 
 ### Behavior policy
 
@@ -197,23 +196,39 @@ Use `BLOCKING` for correctness-sensitive operations:
 
 | Tool class | Behavior | Reason |
 |---|---|---|
-| `write_file`, `delete_file` | `BLOCKING` | confirmation and exact result determine the next spoken sentence |
-| Computer-control mutation tools: `ui_click`, `ui_set_text`, `click`, `move_mouse`, `drag`, `scroll`, `type_text`, `press_key`, `hotkey`, `launch_application`, `close_window`, `write_clipboard` | `BLOCKING` | policy gating and post-action result must be awaited |
-| `confirm`/dynamic-precheck tools | `BLOCKING` | no unverified success claim while confirmation is pending |
-| `focus_window` | `BLOCKING` | subsequent tool calls depend on which window is active |
+| Unknown future tools | `BLOCKING` | safer default until behavior is deliberately reviewed |
+| `focus_window` (if added) | `BLOCKING` | later computer actions depend on which window is active |
 
 Use `NON_BLOCKING` only for short, read-only, or low-risk operations that do not
 make later calls depend on their result:
 
 | Tool class | Behavior | Reason |
 |---|---|---|
-| `computer_status`, `list_windows`, `inspect_window`, `read_clipboard`, `screenshot`, `wait` | `NON_BLOCKING` | observation or short status work can run while audio continues |
-| `list_folder`, `read_file` | `NON_BLOCKING` | read-only within enforced grants |
-| `web_search`, `open_website`, `play_youtube`, `open_app`, `start_game`, `start_timer`, `start_pomodoro` | `NON_BLOCKING` | quick actions, but return an explicit success/failure result |
+| `web_search`, `open_website`, `play_youtube`, `open_app`, `start_game`, `start_timer`, `start_pomodoro` | `NON_BLOCKING` | quick actions, but return an explicit outcome |
+| `write_file`, `delete_file` | `NON_BLOCKING` | required for the Live confirmation continuation: return `ask` immediately, then send the final result after the UI decision |
+| Other confirmation/dynamic-precheck calls (when added) | `NON_BLOCKING` | return `ask` immediately; keep the confirmation wait outside the Live function-call handler |
+| Computer mutations requiring a user confirmation (when added) | `NON_BLOCKING` | confirmation must not block a Live function call |
 
-The default for an unknown future tool is `BLOCKING`. It is safer to hold a turn
-than to let Gemini claim an action succeeded before MyAgent has checked the
-result. Computer tools remain hidden unless `computer_control` is enabled.
+The initial Live bridge intentionally excludes all computer-control tools and
+local `list_folder`/`read_file` tools. The latter could send file names or file
+contents to Google without a dedicated data-sharing grant. File writes/deletes
+are declared only when `local_files_write` is enabled and there is a write
+folder grant; their separate confirmation remains mandatory. An unknown future
+tool defaults to `BLOCKING`.
+
+### Confirmation continuation
+
+Gemini 3.8 Live supports `NON_BLOCKING` function calls that continue while a
+tool is waiting. For a T2 call, MyAgent sends an immediate `Outcome=ask`
+function response with `will_continue=true`, which lets the Live receive loop
+remain active. Only after the UI's single-use confirmation is accepted does
+MyAgent run the action and send the final matching function response with
+`will_continue=false`. A decline, timeout, interruption, engine change, or
+PANIC never executes the action; pending work is cancelled and its request is
+closed. The UI supports one confirmation card, so any concurrent second T2 call
+fails safely rather than replacing the visible confirmation. The system prompt
+explicitly tells Gemini not to claim an action is done while the response is
+`ask`.
 
 ### Function-call dispatch
 
@@ -221,8 +236,9 @@ For a Live `tool_call`:
 
 1. normalize SDK function calls to `EngineEvent.tool_call`;
 2. validate the name against the currently enabled `Toolbox.tools`;
-3. run the existing `Tool._precheck`/confirmation path. Do not bypass
-   `SafetyError`, resource permissions, or `ConfirmationBroker`;
+3. run the existing `Tool._precheck`/confirmation path through `Brain._execute`.
+   Do not bypass `SafetyError`, capability/resource permissions, action limits,
+   or `ConfirmationBroker`;
 4. emit existing `agent.step` and `agent.status` events;
 5. execute the existing `Tool.handler`;
 6. convert the string result and success state to Gemini
@@ -232,10 +248,10 @@ For a Live `tool_call`:
    only after the result is known.
 
 For multiple calls in one Live turn, answer each call with its own
-`call_id`; for `BLOCKING` calls, wait for the user confirmation or tool
-completion before sending a function response. For `NON_BLOCKING` calls,
-MyAgent may execute in a task and send the response later. The receive loop
-must remain active while tasks run.
+`call_id` and keep the receive loop active while tasks run. Deferred T2 calls
+receive the immediate `ask` response described above, then a final response
+after approval. Calls are cancelled on Live interruption, engine closure,
+agent cancel, or PANIC.
 
 Do not start `Brain.run()` for Live function calls. Doing so would create a
 second Ollama round trip and a second tool scheduler. Gemini owns the turn;
@@ -249,18 +265,18 @@ Keep existing events such as `agent.status`, `agent.transcript`,
 `app/docs/events.md`, `app/src/lib/events.ts`, and
 `agent/myagent_agent/events.py`.
 
-Add:
+Phases 3a–3d already use `engine.status`, `agent.transcript`,
+`agent.message`, and `agent.status`; do not add duplicate transcript, state, or
+interruption events for the tool bridge. Phase 5 adds:
 
 | type | payload | when |
 |---|---|---|
-| `engine.state` | `{ engine, state, detail? }` | engine selected, session connecting/ready/reconnecting/closed/failed |
-| `live.input_transcript` | `{ text, final }` | Gemini input audio transcription updates |
-| `live.output_transcript` | `{ text, final }` | Gemini output audio transcription updates |
-| `live.interrupted` | `{}` | Gemini says current output was interrupted; UI clears playback/animation immediately |
-| `live.turn_complete` | `{}` | Gemini turn complete is received |
-| `live.tool_call` | `{ call_id, name, behavior, title }` | Gemini issued a function call |
-| `live.tool_result` | `{ call_id, name, ok, summary }` | local tool result was sent back to Gemini |
-| `live.reconnected` | `{ resume_token_used }` | Live session resumed or re-established |
+| `live.tool_call` | `{ call_id, name, behavior }` | Gemini issued a function call; raw arguments are not broadcast |
+| `live.tool_result` | `{ call_id, name, ok, summary }` | initial or final local tool outcome was sent back to Gemini |
+
+`live.input_transcript`, `live.output_transcript`, `live.interrupted`,
+`live.turn_complete`, and `live.reconnected` remain deferred until a UI feature
+needs them.
 
 TypeScript and Python payload types must match exactly. These events are
 additive; unknown event types remain ignored by current clients. Do not send
@@ -358,14 +374,14 @@ mixing two audio/LLM paths.
 4. Implement send/receive adapters: 16 kHz mono float-to-PCM conversion, 24 kHz
    server audio queue, output transcript, input transcript, interruption,
    turn-complete, and resumption updates.
-5. Implement the `Toolbox.schemas()` to Gemini declaration converter. Use
-   `Tool.parameters` directly, filtering computer tools by `computer_enabled()`,
-   and assign behavior using the policy table.
-6. Add Live tool-call dispatch to the server loop. Reuse `Tool._precheck`,
-   confirmation, resource policy, `ComputerService`, and `ActionLog`; send
-   matching function responses for every call.
-7. Add async `NON_BLOCKING` task tracking and synchronous `BLOCKING` awaiting.
-   Cancel pending tasks on engine close, agent cancel, or emergency stop.
+5. Implement the permission-filtered `Toolbox.schemas()` to Gemini declaration
+   converter, preserving JSON Schema and using the behavior policy.
+6. Dispatch Live calls through `Brain._execute`, including action limits,
+   resource checks, confirmation, and `ActionLog`; do not start a second local
+   LLM turn.
+7. Keep the receive loop active for multiple calls. Use the `NON_BLOCKING`
+   confirmation continuation above; cancel pending actions on interruption,
+   engine close, agent cancel, or PANIC.
 8. Add the engine and Live WebSocket events to Python and TypeScript event
    contracts and update the UI store only enough to show state/transcripts.
 9. Add config settings, `.env.example` entries, startup validation, and
@@ -396,12 +412,12 @@ mixing two audio/LLM paths.
   `live.interrupted` are cleared.
 - Tool conversion: OpenAI wrapper becomes one Gemini declaration with exact
   name, description, JSON Schema, and behavior.
-- Behavior policy: confirm/risk/computer mutation tools are `BLOCKING`;
-  read-only tools are `NON_BLOCKING`; unknown tools default `BLOCKING`.
-- Computer gating: hidden tools are absent when control is off and restored
-  when enabled.
+- Behavior policy: confirmation-capable T2 tools use `NON_BLOCKING` continuation;
+  quick supported actions are `NON_BLOCKING`; unknown tools default `BLOCKING`.
+- Declaration policy: disabled tools, computer-control tools, and local file
+  read/list tools are absent from Gemini declarations.
 - Tool dispatch: call ID/name/args round-trip, unknown calls fail safely,
-  confirmation waits, success/failure responses match call ID.
+  confirmation returns `ask` immediately and sends the final outcome later.
 - Multiple tool calls: every call receives a result before Gemini continuation;
   stale calls after cancel/reconnect are rejected.
 - Permission changes: declarations and system prompt reflect new folder grants.

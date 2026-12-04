@@ -12,6 +12,10 @@ class FakeTypes:
     class Modality:
         AUDIO = "AUDIO"
 
+    class Behavior:
+        BLOCKING = "BLOCKING"
+        NON_BLOCKING = "NON_BLOCKING"
+
     @staticmethod
     def AudioTranscriptionConfig():
         return "transcription"
@@ -28,15 +32,31 @@ class FakeTypes:
     def LiveConnectConfig(**kwargs):
         return kwargs
 
+    @staticmethod
+    def FunctionDeclaration(**kwargs):
+        return SimpleNamespace(**kwargs)
+
+    @staticmethod
+    def Tool(**kwargs):
+        return SimpleNamespace(**kwargs)
+
+    @staticmethod
+    def FunctionResponse(**kwargs):
+        return SimpleNamespace(**kwargs)
+
 
 class FakeSession:
     def __init__(self, responses):
         self.responses = responses
         self.sent = []
+        self.tool_responses = []
         self.block_after_responses = True
 
     async def send_realtime_input(self, **kwargs):
         self.sent.append(kwargs)
+
+    async def send_tool_response(self, **kwargs):
+        self.tool_responses.append(kwargs)
 
     async def receive(self):
         for response in self.responses:
@@ -401,6 +421,109 @@ def test_quota_failure_marks_engine_unavailable_and_never_echoes_key(monkeypatch
         serialized = repr(sent_events)
         assert "test-key" not in serialized
         assert "quota" in serialized.lower()
+        await engine.stop()
+
+    asyncio.run(go())
+
+
+def test_live_function_calls_and_results_round_trip_multiple_ids(monkeypatch):
+    async def go():
+        session = FakeSession(
+            [
+                SimpleNamespace(
+                    tool_call=SimpleNamespace(
+                        function_calls=[
+                            SimpleNamespace(id="call-1", name="start_timer", args={"minutes": 1}),
+                            SimpleNamespace(id="call-2", name="delete_file", args={"path": "C:/temp/test.txt"}),
+                        ]
+                    ),
+                    server_content=None,
+                )
+            ]
+        )
+        client = FakeClient(session)
+        events = []
+        declarations = [
+            {
+                "name": "start_timer",
+                "description": "Start a timer.",
+                "parameters": {"type": "object", "properties": {"minutes": {"type": "number"}}},
+                "behavior": "NON_BLOCKING",
+            },
+            {
+                "name": "delete_file",
+                "description": "Delete one approved file.",
+                "parameters": {"type": "object", "properties": {"path": {"type": "string"}}},
+                "behavior": "NON_BLOCKING",
+            },
+        ]
+        monkeypatch.setattr(live_module, "api_key_from_environment", lambda: "unit-test-key")
+        engine = GeminiLiveEngine(
+            selected=True,
+            emit=events.append,
+            client_factory=lambda **_kwargs: client,
+            types_module=FakeTypes,
+            tool_declarations=declarations,
+            system_instruction="Tool safety instructions",
+        )
+        await engine.start()
+        config = client.connect_args["config"]
+        assert config["system_instruction"] == "Tool safety instructions"
+        assert [item.name for item in config["tools"][0].function_declarations] == [
+            "start_timer",
+            "delete_file",
+        ]
+        assert config["tools"][0].function_declarations[1].behavior == "NON_BLOCKING"
+
+        received = engine.receive()
+        calls = [await asyncio.wait_for(anext(received), timeout=1) for _ in range(2)]
+        assert [(call.call_id, call.name, call.arguments) for call in calls] == [
+            ("call-1", "start_timer", {"minutes": 1}),
+            ("call-2", "delete_file", {"path": "C:/temp/test.txt"}),
+        ]
+        tool_events = [event for event in events if event["type"] == "live.tool_call"]
+        assert len(tool_events) == 2
+        assert tool_events[0]["payload"] == {
+            "call_id": "call-1",
+            "name": "start_timer",
+            "behavior": "NON_BLOCKING",
+        }
+
+        await engine.send_tool_result(
+            call_id="call-1",
+            name="start_timer",
+            result="Outcome=started. Timer started.",
+            ok=True,
+        )
+        await engine.send_tool_result(
+            call_id="call-2",
+            name="delete_file",
+            result="Outcome=ask. Waiting for approval.",
+            ok=True,
+            will_continue=True,
+        )
+        await engine.send_tool_result(
+            call_id="call-2",
+            name="delete_file",
+            result="Outcome=ask. The user declined.",
+            ok=False,
+        )
+        responses = [
+            response
+            for batch in session.tool_responses
+            for response in batch["function_responses"]
+        ]
+        assert [(item.id, item.name) for item in responses] == [
+            ("call-1", "start_timer"),
+            ("call-2", "delete_file"),
+            ("call-2", "delete_file"),
+        ]
+        assert responses[0].response == {"output": "Outcome=started. Timer started."}
+        assert responses[0].will_continue is False
+        assert responses[1].response == {"output": "Outcome=ask. Waiting for approval."}
+        assert responses[1].will_continue is True
+        assert responses[2].response == {"output": "Outcome=ask. The user declined."}
+        await received.aclose()
         await engine.stop()
 
     asyncio.run(go())

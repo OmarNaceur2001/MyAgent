@@ -66,6 +66,24 @@ def test_only_web_and_fun_tools_exist(tmp_path):
         assert forbidden not in names
 
 
+def test_live_system_prompt_does_not_disclose_local_folder_paths(tmp_path):
+    folder = tmp_path / "approved-local-folder"
+    folder.mkdir()
+    resources = ResourcePermissions(tmp_path / "resources.json")
+    resources.grant(str(folder), read=True, write=True)
+    brain, _, _ = make(tmp_path, [], resources=resources)
+
+    local_prompt = brain.system_prompt()
+    live_prompt = brain.system_prompt(
+        include_computer=False,
+        include_resource_paths=False,
+    )
+
+    assert str(folder) in local_prompt
+    assert str(folder) not in live_prompt
+    assert "do not disclose or enumerate folder paths" in live_prompt.lower()
+
+
 def test_successful_brain_run_logs_llm_and_total_duration(tmp_path, caplog):
     async def go():
         brain, _, _ = make(tmp_path, [Reply(content="Here you go.")])
@@ -146,6 +164,7 @@ def test_play_song_opens_the_video(tmp_path):
         await brain.run("play some lofi beats", "t1")
         assert opened == ["https://www.youtube.com/watch?v=dQw4w9WgXcQ"]
         assert any(e["type"] == "music.playing" for e in sent)
+        assert "MYAGENT_UNTRUSTED source=YouTube title" in brain.llm.seen[1]["content"]
         assert final_steps(sent) == ["unverified"]
 
     asyncio.run(go())

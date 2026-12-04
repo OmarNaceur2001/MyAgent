@@ -40,6 +40,7 @@ from .web_security import AGENT_SUBPROTOCOL, is_valid_agent_session
 from .engine import PipelineEngine
 from .gemini_live import GeminiLiveEngine
 from .gemini_live_support import api_key_from_environment
+from .live_tools import LiveToolDispatcher, build_live_tool_declarations
 
 log = logging.getLogger("myagent")
 
@@ -107,6 +108,7 @@ engine = PipelineEngine(llm=llm, voice=voice, brain=brain,
                         on_text=lambda text: handle_say(text, spoken=True))
 local_engine = engine
 engine_name = "local"
+live_tool_dispatcher: LiveToolDispatcher | None = None
 local_engine_started = False
 engine_status = events.engine_status("local", "local", data_shared=False)
 prefs = Prefs(DATA_DIR / "prefs.json")
@@ -129,6 +131,13 @@ def action_log_event() -> dict:
 async def emit_live(evt: dict) -> None:
     """Deliver Gemini events to clients without routing output to local Piper."""
     await hub.broadcast(evt)
+
+
+async def stop_live_tool_dispatcher() -> None:
+    global live_tool_dispatcher
+    current, live_tool_dispatcher = live_tool_dispatcher, None
+    if current is not None:
+        await current.stop()
 
 
 async def publish_engine_status(
@@ -210,7 +219,7 @@ async def _activate_local(*, fallback_reason: str | None = None) -> None:
 
 async def select_voice_engine(selection: str, *, force: bool = False) -> None:
     """Select the configured engine, explicitly reporting every fallback."""
-    global engine, engine_name
+    global engine, engine_name, live_tool_dispatcher
     if hasattr(voice, "bind_loop"):
         voice.bind_loop()
     if selection not in {"local", "gemini_live"}:
@@ -231,6 +240,7 @@ async def select_voice_engine(selection: str, *, force: bool = False) -> None:
     if selection == "local":
         if engine_name == "gemini_live":
             current = engine
+            await stop_live_tool_dispatcher()
             await _pause_local_voice()
             await current.stop()
             await publish_engine_status(
@@ -245,6 +255,7 @@ async def select_voice_engine(selection: str, *, force: bool = False) -> None:
 
     if engine_name == "gemini_live":
         current = engine
+        await stop_live_tool_dispatcher()
         await _pause_local_voice()
         await current.stop()
         await publish_engine_status(
@@ -277,6 +288,7 @@ async def select_voice_engine(selection: str, *, force: bool = False) -> None:
         failed_engine = holder.get("engine")
         if engine is failed_engine:
             current = engine
+            await stop_live_tool_dispatcher()
             await _pause_local_voice()
             await current.stop()
             await publish_engine_status(
@@ -292,10 +304,20 @@ async def select_voice_engine(selection: str, *, force: bool = False) -> None:
                 audio_streaming=streaming, model=candidate.model,
             )
 
+    declarations = build_live_tool_declarations(toolbox, capability_permissions)
+    live_system_instruction = (
+        brain.system_prompt(include_computer=False, include_resource_paths=False)
+        + "\n\nGemini Live may use only the function declarations enabled for this session. "
+        "Local file listing/reading and all computer-control tools are not available in Gemini Live; "
+        "never request them or claim to have used them. An Outcome=ask response with "
+        "will_continue=true is still pending; do not claim completion until the final outcome arrives."
+    )
     candidate = GeminiLiveEngine(
         emit=emit_live,
         selected=True,
         model=prefs.values["gemini_live_model"],
+        tool_declarations=declarations,
+        system_instruction=live_system_instruction,
         on_unavailable=unavailable,
         on_audio=voice.play_live_audio,
         on_interruption=voice.interrupt_live_audio,
@@ -312,6 +334,16 @@ async def select_voice_engine(selection: str, *, force: bool = False) -> None:
         voice.wake_enabled = bool(prefs.values["wake_word"])
         voice.speak_replies = bool(prefs.values["speak_replies"])
         voice.set_wake(voice.wake_enabled)
+        if declarations:
+            live_tool_dispatcher = LiveToolDispatcher(
+                engine=candidate,
+                brain=brain,
+                emit=emit,
+                tool_names={declaration["name"] for declaration in declarations},
+            )
+            live_tool_dispatcher.start()
+        else:
+            live_tool_dispatcher = None
         await publish_engine_status(
             "gemini_live", "connected", data_shared=True, model=candidate.model,
         )
@@ -326,6 +358,7 @@ async def trigger_panic() -> None:
     """Latch the emergency stop, halt actions/audio, and close Live immediately."""
     global engine, engine_name, local_engine_started
     persisted = prefs.set_panic_active(True)
+    await stop_live_tool_dispatcher()
     broker.cancel_all()
     await computer.emergency_stop()
     await brain.cancel()
@@ -391,6 +424,7 @@ async def lifespan(_: FastAPI):
     yield
     if engine_name == "gemini_live":
         current = engine
+        await stop_live_tool_dispatcher()
         await _pause_local_voice()
         await current.stop()
         await publish_engine_status(
@@ -515,6 +549,8 @@ async def _handle(name: str, args: dict) -> None:
             prefs.values["voice_engine"] == "gemini_live" or engine_name == "gemini_live"
         ):
             await select_voice_engine("gemini_live", force=True)
+        elif engine_name == "gemini_live" and capability != "gemini_audio":
+            await select_voice_engine("gemini_live", force=True)
     elif name == "action.log.list":
         await hub.broadcast(action_log_event())
     elif name == "resources.grant":
@@ -528,13 +564,19 @@ async def _handle(name: str, args: dict) -> None:
             "Folder access updated. New folders start with read-only permission.",
             tone="happy",
         ))
+        if engine_name == "gemini_live":
+            await select_voice_engine("gemini_live", force=True)
     elif name == "resources.update":
         path = str(args.get("path", ""))
         resource_permissions.update(path, read=args.get("read"), write=args.get("write"))
         await hub.broadcast(resource_permissions_event())
+        if engine_name == "gemini_live":
+            await select_voice_engine("gemini_live", force=True)
     elif name == "resources.revoke":
         resource_permissions.revoke(str(args.get("path", "")))
         await hub.broadcast(resource_permissions_event())
+        if engine_name == "gemini_live":
+            await select_voice_engine("gemini_live", force=True)
     elif name == "computer.set_mode":
         mode = str(args.get("mode", "off"))
         if mode not in {"off", "assisted", "trusted"}:
@@ -587,12 +629,16 @@ async def _handle(name: str, args: dict) -> None:
     elif name == "voice.hush":
         await engine.interrupt()
         if engine_name == "gemini_live":
+            if live_tool_dispatcher is not None:
+                await live_tool_dispatcher.cancel_pending()
             await voice.hush_live_audio()
             await voice.stop_live_listening(end_conversation=True)
             voice.set_wake(bool(prefs.values["wake_word"]))
     elif name == "agent.cancel":
         await engine.interrupt()
         if engine_name == "gemini_live":
+            if live_tool_dispatcher is not None:
+                await live_tool_dispatcher.cancel_pending()
             await voice.hush_live_audio()
             await voice.stop_live_listening(end_conversation=True)
             voice.set_wake(bool(prefs.values["wake_word"]))

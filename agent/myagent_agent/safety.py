@@ -146,6 +146,15 @@ class ConfirmationBroker:
                 fut.set_result(False)
         self._pending.clear()
 
+    def cancel(self, request_id: str) -> bool:
+        pending = self._pending.pop(request_id, None)
+        if pending is None:
+            return False
+        future, _fingerprint, _expiry = pending
+        if not future.done():
+            future.cancel()
+        return True
+
     def _expire(self) -> None:
         now = time.monotonic()
         for request_id, (future, _fingerprint, expiry) in list(self._pending.items()):

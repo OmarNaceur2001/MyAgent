@@ -29,6 +29,8 @@ def make_live_config(
     *,
     enable_session_resumption: bool = False,
     session_resumption_handle: str | None = None,
+    system_instruction: str | None = None,
+    tools: list[Any] | None = None,
 ) -> Any:
     """Build the audio/transcription config shared by Live callers."""
     values = {
@@ -36,6 +38,10 @@ def make_live_config(
         "input_audio_transcription": types.AudioTranscriptionConfig(),
         "output_audio_transcription": types.AudioTranscriptionConfig(),
     }
+    if system_instruction:
+        values["system_instruction"] = system_instruction
+    if tools:
+        values["tools"] = tools
     if enable_session_resumption:
         values["session_resumption"] = types.SessionResumptionConfig(
             handle=session_resumption_handle,
