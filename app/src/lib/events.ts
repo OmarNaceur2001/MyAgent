@@ -79,6 +79,7 @@ export type AgentEvent =
         engine: "local" | "gemini_live";
         state: "local" | "connecting" | "connected" | "fallback" | "closed";
         data_shared: boolean;
+        audio_streaming: boolean;
         model?: string | null;
         reason?: string | null;
       };

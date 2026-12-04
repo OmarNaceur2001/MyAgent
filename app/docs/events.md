@@ -38,7 +38,7 @@ Keep the three in sync when adding an event.
 | `game.open` | `{ game }` | open a game on MyAgent's stage: `tictactoe` `rps` `memory` |
 | `music.playing` | `{ title, query }` | a song was opened on YouTube (MyAgent dances for a bit) |
 | `error` | `{ message }` | a command failed |
-| `engine.status` | `{ engine, state, data_shared, model?, reason? }` | local/Gemini engine selection, fallback, or closure. `data_shared: true` means a Gemini Live session is open and conversation text is sent to Google; `false` means it is not. Fallback reasons include `no_key`, `rejected_key`, `unknown_model`, `quota`, and `network`. |
+| `engine.status` | `{ engine, state, data_shared, audio_streaming, model?, reason? }` | local/Gemini engine selection, fallback, or closure. `data_shared: true` means a Gemini Live session is open and conversation text is sent to Google; `audio_streaming: true` means microphone audio is actively being sent. Fallback reasons include `no_key`, `rejected_key`, `unknown_model`, `quota`, and `network`. |
 
 `Timer`:
 ```json

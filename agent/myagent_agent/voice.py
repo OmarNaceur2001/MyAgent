@@ -84,7 +84,7 @@ def _input_device_available() -> bool:
 
 
 def _input_stream(sd, callback):
-    """Open a real input-capable mic and resample its native rate for Whisper."""
+    """Open the selected input-capable mic and resample its native rate to 16 kHz."""
     import numpy as np
 
     inputs = _available_input_devices(sd)
@@ -117,7 +117,7 @@ def _input_stream(sd, callback):
             new = np.linspace(0, max(0, len(mono) - 1), count, dtype=np.float32)
             mono = np.interp(new, old, mono).astype(np.float32)
         callback(mono.reshape(-1, 1), len(mono), timing, status)
-    log.info("Opening microphone input device=%s at %s Hz (Whisper uses %s Hz)", device, capture_rate, SAMPLE_RATE)
+    log.info("Opening microphone input device=%s at %s Hz (MyAgent uses %s Hz)", device, capture_rate, SAMPLE_RATE)
     return sd.InputStream(
         device=device,
         samplerate=capture_rate,
@@ -216,12 +216,13 @@ class Transcriber:
 
 
 class Ears:
-    """Records one request from the mic until you stop talking (or press stop), then transcribes."""
+    """Captures one local request or streams 16 kHz PCM through a supplied callback."""
 
     def __init__(self, user_name: str = "friend") -> None:
         self.transcribe = Transcriber(WHISPER_MODEL, whisper_prompt(user_name))
         self._chunks: list = []
         self._stream = None
+        self._on_pcm: Callable[[bytes], None] | None = None
         self._lock = threading.Lock()
         self.level = Level()
 
@@ -229,22 +230,33 @@ class Ears:
     def available() -> bool:
         return _has("faster_whisper") and _portaudio_ok() and _input_device_available()
 
+    @staticmethod
+    def device_available() -> bool:
+        return _portaudio_ok() and _input_device_available()
+
     @property
     def recording(self) -> bool:
         return self._stream is not None
 
-    def start(self) -> None:
+    def start(self, on_pcm: Callable[[bytes], None] | None = None) -> None:
         import sounddevice as sd
+        import numpy as np
 
         if self._stream:
             return
         self._chunks = []
         self.level = Level()
+        self._on_pcm = on_pcm
 
         def on_audio(data, _frames, _time, _status):
-            with self._lock:
-                if len(self._chunks) * BLOCK < SAMPLE_RATE * MAX_SECONDS:
-                    self._chunks.append(data.copy())
+            callback = self._on_pcm
+            if callback is None:
+                with self._lock:
+                    if len(self._chunks) * BLOCK < SAMPLE_RATE * MAX_SECONDS:
+                        self._chunks.append(data.copy())
+            else:
+                pcm = (np.clip(data.reshape(-1), -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+                callback(pcm)
             self.level.feed(_rms(data))
 
         stream = _input_stream(sd, on_audio)
@@ -256,6 +268,7 @@ class Ears:
             except Exception:
                 pass
             self._stream = None
+            self._on_pcm = None
             raise
         self._stream = stream
 
@@ -268,6 +281,7 @@ class Ears:
         self._stream.stop()
         self._stream.close()
         self._stream = None
+        self._on_pcm = None
         with self._lock:
             chunks, self._chunks = self._chunks, []
         if not chunks or not self.level.heard_speech:
@@ -463,6 +477,108 @@ def _speakable(text: str) -> str:
     return " ".join(words)
 
 
+class LiveSpeaker:
+    """Queues 24 kHz mono PCM on the default output device without using Piper."""
+
+    SAMPLE_RATE = 24_000
+    MAX_BUFFERED_BYTES = SAMPLE_RATE * 2 * 8
+
+    def __init__(self) -> None:
+        self._stream = None
+        self._queue: collections.deque[bytes] = collections.deque()
+        self._current: bytes | None = None
+        self._offset = 0
+        self._playing = False
+        self._lock = threading.Lock()
+        self._buffered_bytes = 0
+
+    @property
+    def is_playing(self) -> bool:
+        with self._lock:
+            return self._playing
+
+    def enqueue(self, pcm: bytes) -> None:
+        if not pcm:
+            return
+        if len(pcm) % 2:
+            raise ValueError("Gemini Live output must be even-length 16-bit PCM bytes.")
+        import sounddevice as sd
+
+        with self._lock:
+            if self._buffered_bytes + len(pcm) > self.MAX_BUFFERED_BYTES:
+                raise RuntimeError("Gemini Live speaker playback queue is full.")
+            if self._stream is None:
+                stream = sd.OutputStream(
+                    samplerate=self.SAMPLE_RATE,
+                    channels=1,
+                    dtype="int16",
+                    callback=self._output_callback,
+                )
+                self._stream = stream
+                try:
+                    stream.start()
+                except Exception:
+                    self._stream = None
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
+                    raise
+            self._queue.append(pcm)
+            self._buffered_bytes += len(pcm)
+            self._playing = True
+
+    def clear(self) -> None:
+        with self._lock:
+            stream, self._stream = self._stream, None
+            self._queue.clear()
+            self._current = None
+            self._offset = 0
+            self._buffered_bytes = 0
+            self._playing = False
+        if stream is not None:
+            try:
+                stream.abort()
+            finally:
+                stream.close()
+
+    def close(self) -> None:
+        self.clear()
+
+    def _output_callback(self, outdata, _frames, _time_info, _status) -> None:
+        import numpy as np
+
+        with self._lock:
+            output = outdata.reshape(-1)
+            output.fill(0)
+            written = 0
+            while written < len(output):
+                if self._current is None:
+                    if not self._queue:
+                        break
+                    self._current = self._queue.popleft()
+                    self._offset = 0
+                remaining = len(self._current) - self._offset
+                count = min(len(output) - written, remaining // 2)
+                if count <= 0:
+                    self._current = None
+                    continue
+                chunk = np.frombuffer(
+                    self._current,
+                    dtype="<i2",
+                    count=count,
+                    offset=self._offset,
+                )
+                output[written:written + count] = chunk
+                written += count
+                self._offset += count * 2
+                self._buffered_bytes -= count * 2
+                if self._offset >= len(self._current):
+                    self._current = None
+                    self._offset = 0
+            self._playing = self._current is not None or bool(self._queue)
+
+
 # ------------------------------------------------------------------ glue
 
 Emit = Callable[[dict], Awaitable[None]]
@@ -486,20 +602,36 @@ class Voice:
         self._speaking: asyncio.Task | None = None
         self._quiet_until = 0.0  # wake word stays off until then (MyAgent just spoke)
         self._loop: asyncio.AbstractEventLoop | None = None
-        self.ears = Ears(user_name) if Ears.available() else None
+        self.ears = Ears(user_name) if Ears.device_available() else None
         self.mouth = Mouth() if Mouth.available() else None
+        self.live_speaker = LiveSpeaker()
+        self._live_engine = None
+        self._live_audio_state: Callable[[bool], Awaitable[None]] | None = None
+        self._live_audio_queue: asyncio.Queue[bytes | None] | None = None
+        self._live_audio_task: asyncio.Task | None = None
+        self._live_streaming = False
+        self._live_overflow_task: asyncio.Task | None = None
+        self._live_output_suppressed = False
         self.wake: WakeListener | None = None
-        if self.ears:
+        if self.ears and Ears.available():
             self._wake_transcribe = Transcriber(WAKE_MODEL, "Hey MyAgent.")
             self.wake = WakeListener(self._wake_transcribe, self._wake_allowed, self._on_wake_thread)
 
     def features(self) -> dict[str, bool]:
-        return {"voice": self.ears is not None, "tts": self.mouth is not None, "wake": self.wake is not None}
+        live_input = bool(self._live_engine and getattr(self._live_engine, "available", False))
+        return {
+            "voice": self.ears is not None and (Ears.available() or live_input),
+            "tts": self.mouth is not None or live_input,
+            "wake": self.wake is not None,
+        }
 
     # ---------- startup
+    def bind_loop(self) -> None:
+        self._loop = asyncio.get_running_loop()
+
     def start_background(self) -> None:
         """Load models in the background (so the first request isn't slow) and start the wake word."""
-        self._loop = asyncio.get_running_loop()
+        self.bind_loop()
 
         def warm():
             for part in (self.ears.transcribe if self.ears else None,
@@ -524,9 +656,27 @@ class Voice:
             elif not enabled:
                 self.wake.stop()
 
+    def _pause_wake(self) -> None:
+        if self.wake:
+            self.wake.stop()
+
+    async def wait_for_wake_shutdown(self) -> None:
+        thread = self.wake._thread if self.wake else None
+        if thread and thread.is_alive() and thread is not threading.current_thread():
+            await asyncio.to_thread(thread.join, 1.0)
+
+    def set_live_engine(
+        self,
+        engine,
+        on_audio_state: Callable[[bool], Awaitable[None]] | None = None,
+    ) -> None:
+        self._live_engine = engine
+        self._live_audio_state = on_audio_state
+
     def shutdown(self) -> None:
         if self.wake:
             self.wake.stop()
+        self.live_speaker.close()
 
     # ---------- wake word
     def _wake_allowed(self) -> bool:
@@ -544,9 +694,15 @@ class Voice:
         await self.emit(events.event("agent.wake"))
         self.conversation = True
         if rest:  # "Hey MyAgent, play lofi" → do it right away
-            await self.on_text(rest)
+            if self._live_engine and getattr(self._live_engine, "available", False):
+                self._pause_wake()
+                await self._live_engine.send_text(rest)
+            else:
+                await self.on_text(rest)
         else:  # just "Hey MyAgent" → listen for the request
-            await self.start_listening()
+            problem = await self.start_listening()
+            if problem:
+                await self.emit(events.message(problem, tone="confused"))
 
     # ---------- listening
     async def start_listening(self, follow_up: bool = False) -> str | None:
@@ -558,6 +714,10 @@ class Voice:
         if self.ears.recording:
             return None
         self.stop_speaking()
+        if self._live_engine is not None:
+            return await self._start_live_listening(follow_up)
+        if isinstance(self.ears, Ears) and not Ears.available():
+            return "Local voice input is not ready. Complete the optional voice setup, including faster-whisper."
         try:
             await asyncio.to_thread(self.ears.start)
         except Exception as exc:  # no microphone, device busy…
@@ -565,6 +725,132 @@ class Voice:
         await self.emit(events.status("listening", "follow-up" if follow_up else None))
         self._watch = asyncio.create_task(self._watch_silence(follow_up))
         return None
+
+    async def _start_live_listening(self, follow_up: bool) -> str | None:
+        from . import events
+
+        engine = self._live_engine
+        if not engine or not getattr(engine, "available", False):
+            return "Gemini Live is not connected. Select it again or use the local engine."
+        if not self.speak_replies:
+            return "Gemini Live audio is muted. Enable spoken replies before starting voice input."
+        if not self._loop:
+            self.bind_loop()
+        self._pause_wake()
+        await self.wait_for_wake_shutdown()
+        self._live_audio_queue = asyncio.Queue(maxsize=32)
+        self._live_streaming = True
+        self._live_audio_task = asyncio.create_task(
+            self._forward_live_audio(self._live_audio_queue, engine)
+        )
+        try:
+            await asyncio.to_thread(self.ears.start, self._capture_live_audio)
+        except Exception as exc:
+            self._live_streaming = False
+            await self._stop_live_audio_worker()
+            self.set_wake(self.wake_enabled)
+            return f"I can't open the microphone: {exc}"
+        self.conversation = True
+        await self.emit(events.status("listening", "follow-up" if follow_up else None))
+        if self._live_audio_state:
+            await self._live_audio_state(True)
+        self._watch = asyncio.create_task(self._watch_silence(follow_up))
+        return None
+
+    def _capture_live_audio(self, pcm: bytes) -> None:
+        loop = self._loop
+        if loop and self._live_streaming:
+            loop.call_soon_threadsafe(self._queue_live_audio, pcm)
+
+    def _queue_live_audio(self, pcm: bytes) -> None:
+        queue = self._live_audio_queue
+        if not self._live_streaming or queue is None:
+            return
+        try:
+            queue.put_nowait(pcm)
+        except asyncio.QueueFull:
+            if self._live_overflow_task is None or self._live_overflow_task.done():
+                self._live_overflow_task = asyncio.create_task(self._stop_after_audio_overflow())
+
+    async def _stop_after_audio_overflow(self) -> None:
+        from . import events
+
+        await self.emit(events.error(
+            "Gemini Live audio could not keep up with microphone capture; streaming has stopped."
+        ))
+        await self.stop_live_listening()
+
+    async def _forward_live_audio(self, queue: asyncio.Queue[bytes | None], engine) -> None:
+        while True:
+            pcm = await queue.get()
+            try:
+                if pcm is None:
+                    return
+                if self._live_engine is engine and getattr(engine, "available", False):
+                    try:
+                        await engine.send_audio(pcm)
+                    except Exception:
+                        if getattr(engine, "available", False):
+                            from . import events
+
+                            log.warning("Gemini Live audio forwarding stopped after a send failure.")
+                            await self.emit(events.error(
+                                "Gemini Live could not send microphone audio; streaming has stopped."
+                            ))
+                            asyncio.create_task(self.stop_live_listening())
+            finally:
+                queue.task_done()
+
+    async def _stop_live_audio_worker(self, *, discard: bool = False) -> None:
+        queue, self._live_audio_queue = self._live_audio_queue, None
+        task, self._live_audio_task = self._live_audio_task, None
+        if queue is None or task is None:
+            return
+        if task is asyncio.current_task():
+            while True:
+                try:
+                    queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+                queue.task_done()
+            queue.put_nowait(None)
+            return
+        if discard:
+            while True:
+                try:
+                    queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+                queue.task_done()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            return
+        await queue.join()
+        await queue.put(None)
+        await asyncio.gather(task, return_exceptions=False)
+
+    async def stop_live_listening(self, *, end_conversation: bool = False) -> None:
+        if not self._live_streaming and not (self.ears and self.ears.recording and self._live_engine):
+            if end_conversation:
+                self.conversation = False
+            return
+        watch = self._watch
+        if watch and watch is not asyncio.current_task() and not watch.done():
+            watch.cancel()
+            await asyncio.gather(watch, return_exceptions=True)
+        if self.ears and self.ears.recording:
+            await asyncio.to_thread(self.ears.stop)
+        self._live_streaming = False
+        engine = self._live_engine
+        await self._stop_live_audio_worker(
+            discard=end_conversation or not getattr(engine, "available", False)
+        )
+        if engine is not None and getattr(engine, "available", False):
+            await engine.end_audio()
+        if self._live_audio_state:
+            await self._live_audio_state(False)
+        if end_conversation:
+            self.conversation = False
 
     async def _watch_silence(self, follow_up: bool) -> None:
         """Stop by itself when you finish talking; give up if you never start."""
@@ -578,8 +864,12 @@ class Voice:
                 await self.stop_listening()
                 return
             if not lv.heard_speech and lv.elapsed() >= wait:
-                await asyncio.to_thread(self.ears.stop)
+                if self._live_streaming:
+                    await self.stop_live_listening()
+                else:
+                    await asyncio.to_thread(self.ears.stop)
                 self.conversation = False  # nobody answered: the conversation is over
+                self.set_wake(self.wake_enabled)
                 await self.emit(events.status("idle"))
                 return
             if lv.elapsed() >= MAX_SECONDS:
@@ -589,6 +879,15 @@ class Voice:
     async def stop_listening(self) -> None:
         from . import events
 
+        if self._live_streaming:
+            heard_speech = bool(self.ears and self.ears.level.heard_speech)
+            await self.stop_live_listening(end_conversation=not heard_speech)
+            if heard_speech:
+                await self.emit(events.status("thinking"))
+            else:
+                self.set_wake(self.wake_enabled)
+                await self.emit(events.status("idle"))
+            return
         if not self.ears or not self.ears.recording:
             return
         audio = await asyncio.to_thread(self.ears.stop)
@@ -617,7 +916,72 @@ class Voice:
     # ---------- speaking
     @property
     def is_speaking(self) -> bool:
-        return bool(self._speaking and not self._speaking.done())
+        return bool(
+            (self._speaking and not self._speaking.done())
+            or self.live_speaker.is_playing
+        )
+
+    async def play_live_audio(self, pcm: bytes) -> None:
+        from . import events
+
+        if not self._live_engine or not getattr(self._live_engine, "available", False) or not self.speak_replies:
+            return
+        if self._live_streaming:
+            await self.stop_live_listening()
+        if self._live_output_suppressed:
+            return
+        try:
+            self.live_speaker.enqueue(pcm)
+        except Exception:
+            log.warning("Gemini Live audio playback failed on the selected speaker.")
+            await self.emit(events.error("Gemini Live audio could not be played on the selected speaker."))
+
+    async def interrupt_live_audio(self) -> None:
+        try:
+            self.live_speaker.clear()
+        except Exception:
+            from . import events
+
+            log.warning("Gemini Live playback stream could not be stopped cleanly.")
+            await self.emit(events.error("Gemini Live playback could not be stopped cleanly."))
+        self._live_output_suppressed = False
+
+    async def hush_live_audio(self) -> None:
+        self._live_output_suppressed = True
+        try:
+            self.live_speaker.clear()
+        except Exception:
+            from . import events
+
+            log.warning("Gemini Live playback stream could not be stopped cleanly.")
+            await self.emit(events.error("Gemini Live playback could not be stopped cleanly."))
+
+    async def live_turn_complete(self) -> None:
+        while self.live_speaker.is_playing:
+            await asyncio.sleep(0.02)
+        await asyncio.sleep(0.08)
+        try:
+            self.live_speaker.close()
+        except Exception:
+            from . import events
+
+            log.warning("Gemini Live playback stream could not be closed cleanly.")
+            await self.emit(events.error("Gemini Live playback could not be closed cleanly."))
+        self._live_output_suppressed = False
+        engine = self._live_engine
+        if (
+            self.conversation
+            and self.speak_replies
+            and engine is not None
+            and getattr(engine, "available", False)
+            and self.ears is not None
+            and not self.ears.recording
+        ):
+            problem = await self.start_listening(follow_up=True)
+            if problem:
+                from . import events
+
+                await self.emit(events.message(problem, tone="confused"))
 
     def say(self, text: str) -> None:
         """Speak in the background; never blocks the agent."""

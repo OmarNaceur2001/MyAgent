@@ -122,23 +122,31 @@ async def publish_engine_status(
     state: str,
     *,
     data_shared: bool,
+    audio_streaming: bool = False,
     model: str | None = None,
     reason: str | None = None,
 ) -> None:
     global engine_status
     engine_status = events.engine_status(
-        selected_engine, state, data_shared=data_shared, model=model, reason=reason,
+        selected_engine, state, data_shared=data_shared,
+        audio_streaming=audio_streaming, model=model, reason=reason,
     )
     await hub.broadcast(engine_status)
 
 
 async def _pause_local_voice() -> None:
     voice.set_wake(False)
+    if hasattr(voice, "wait_for_wake_shutdown"):
+        await voice.wait_for_wake_shutdown()
     if voice._watch and not voice._watch.done():
         voice._watch.cancel()
         await asyncio.gather(voice._watch, return_exceptions=True)
+    if hasattr(voice, "stop_live_listening"):
+        await voice.stop_live_listening(end_conversation=True)
     if voice.ears and voice.ears.recording:
         await asyncio.to_thread(voice.ears.stop)
+    if hasattr(voice, "interrupt_live_audio"):
+        await voice.interrupt_live_audio()
     voice.conversation = False
     voice.stop_speaking()
 
@@ -158,6 +166,10 @@ async def _activate_local(*, fallback_reason: str | None = None) -> None:
     global engine, engine_name, local_engine_started
     engine = local_engine
     engine_name = "local"
+    if hasattr(voice, "set_live_engine"):
+        voice.set_live_engine(None)
+    if hasattr(voice, "interrupt_live_audio"):
+        await voice.interrupt_live_audio()
     voice.wake_enabled = bool(prefs.values["wake_word"])
     voice.speak_replies = bool(prefs.values["speak_replies"])
     if not local_engine_started:
@@ -177,6 +189,8 @@ async def _activate_local(*, fallback_reason: str | None = None) -> None:
 async def select_voice_engine(selection: str) -> None:
     """Select the configured engine, explicitly reporting every fallback."""
     global engine, engine_name
+    if hasattr(voice, "bind_loop"):
+        voice.bind_loop()
     if selection not in {"local", "gemini_live"}:
         await hub.broadcast(events.error("Unknown voice engine. Choose local or gemini_live."))
         return
@@ -184,6 +198,7 @@ async def select_voice_engine(selection: str) -> None:
     if selection == "local":
         if engine_name == "gemini_live":
             current = engine
+            await _pause_local_voice()
             await current.stop()
             await publish_engine_status(
                 "gemini_live", "closed", data_shared=False,
@@ -195,14 +210,20 @@ async def select_voice_engine(selection: str) -> None:
     if engine_name == "gemini_live" and getattr(engine, "available", False):
         return
 
+    if engine_name == "gemini_live":
+        current = engine
+        await _pause_local_voice()
+        await current.stop()
+        await publish_engine_status(
+            "gemini_live", "closed", data_shared=False,
+            model=getattr(current, "model", None),
+        )
+        if hasattr(voice, "set_live_engine"):
+            voice.set_live_engine(None)
+        engine = local_engine
+        engine_name = "local"
+
     if not api_key_from_environment():
-        if engine_name == "gemini_live":
-            current = engine
-            await current.stop()
-            await publish_engine_status(
-                "gemini_live", "closed", data_shared=False,
-                model=getattr(current, "model", None),
-            )
         await _activate_local(fallback_reason="no_key")
         return
 
@@ -217,6 +238,7 @@ async def select_voice_engine(selection: str) -> None:
         failed_engine = holder.get("engine")
         if engine is failed_engine:
             current = engine
+            await _pause_local_voice()
             await current.stop()
             await publish_engine_status(
                 "gemini_live", "closed", data_shared=False,
@@ -224,16 +246,31 @@ async def select_voice_engine(selection: str) -> None:
             )
             await _activate_local(fallback_reason=reason)
 
+    async def audio_state(streaming: bool) -> None:
+        if engine is candidate and engine_name == "gemini_live" and candidate.available:
+            await publish_engine_status(
+                "gemini_live", "connected", data_shared=True,
+                audio_streaming=streaming, model=candidate.model,
+            )
+
     candidate = GeminiLiveEngine(
         emit=emit_live,
         selected=True,
         on_unavailable=unavailable,
+        on_audio=voice.play_live_audio,
+        on_interruption=voice.interrupt_live_audio,
+        on_input_complete=voice.stop_live_listening,
+        on_turn_complete=voice.live_turn_complete,
     )
     holder["engine"] = candidate
     await candidate.start()
     if candidate.available:
         engine = candidate
         engine_name = "gemini_live"
+        voice.set_live_engine(candidate, audio_state)
+        voice.wake_enabled = bool(prefs.values["wake_word"])
+        voice.speak_replies = bool(prefs.values["speak_replies"])
+        voice.set_wake(voice.wake_enabled)
         await publish_engine_status(
             "gemini_live", "connected", data_shared=True, model=candidate.model,
         )
@@ -276,12 +313,12 @@ async def lifespan(_: FastAPI):
     yield
     if engine_name == "gemini_live":
         current = engine
+        await _pause_local_voice()
         await current.stop()
         await publish_engine_status(
             "gemini_live", "closed", data_shared=False,
             model=getattr(current, "model", None),
         )
-        await _pause_local_voice()
     elif local_engine_started:
         await engine.stop()
     await timers.stop()
@@ -354,21 +391,17 @@ async def handle(name: str, args: dict) -> None:
 async def _handle(name: str, args: dict) -> None:
     if name == "say":
         voice.end_conversation()  # typing ends hands-free conversation mode
+        if engine_name == "gemini_live":
+            await voice.stop_live_listening(end_conversation=True)
         await engine.send_text(str(args.get("text", "")))
     elif name in ("timer.start", "pomodoro.start", "timer.pause", "timer.resume", "timer.stop", "timer.skip"):
         await run_intent(Intent(name, args), speak=False)
     elif name == "voice.start":
-        if engine_name == "gemini_live":
-            await hub.broadcast(events.error(
-                "Voice input is not available with Gemini Live yet. Use typed messages or select the local engine."
-            ))
-            return
         problem = await voice.start_listening()
         if problem:
             await hub.broadcast(events.message(problem, tone="confused"))
     elif name == "voice.stop":
-        if engine_name == "local":
-            await voice.stop_listening()
+        await voice.stop_listening()
     elif name == "resources.list":
         await hub.broadcast(resource_permissions_event())
     elif name == "resources.grant":
@@ -418,11 +451,23 @@ async def _handle(name: str, args: dict) -> None:
             voice.speak_replies = value
             if not value:
                 voice.stop_speaking()
+                if engine_name == "gemini_live":
+                    await voice.stop_live_listening(end_conversation=True)
+                    await voice.interrupt_live_audio()
+                    voice.set_wake(bool(prefs.values["wake_word"]))
         await hub.broadcast(prefs_event())
     elif name == "voice.hush":
         await engine.interrupt()
+        if engine_name == "gemini_live":
+            await voice.hush_live_audio()
+            await voice.stop_live_listening(end_conversation=True)
+            voice.set_wake(bool(prefs.values["wake_word"]))
     elif name == "agent.cancel":
         await engine.interrupt()
+        if engine_name == "gemini_live":
+            await voice.hush_live_audio()
+            await voice.stop_live_listening(end_conversation=True)
+            voice.set_wake(bool(prefs.values["wake_word"]))
         if not await brain.cancel():
             await hub.broadcast(events.status("idle"))
     elif name == "game.result":

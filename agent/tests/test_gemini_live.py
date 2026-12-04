@@ -226,16 +226,61 @@ def test_send_text_and_pcm_use_live_realtime_input(monkeypatch):
         await engine.start()
         await engine.send_text("hello")
         await engine.send_audio(b"\x00\x00" * 4)
+        await engine.end_audio()
 
         assert session.sent[0] == {"text": "hello"}
         audio_blob = session.sent[1]["audio"]
         assert audio_blob.data == b"\x00\x00" * 4
         assert audio_blob.mime_type == "audio/pcm;rate=16000"
+        assert session.sent[2] == {"audio_stream_end": True}
         assert any(
             event["type"] == "agent.transcript"
             and event["payload"] == {"text": "hello", "final": True}
             for event in sent_events
         )
+        await engine.stop()
+
+    asyncio.run(go())
+
+
+def test_audio_lifecycle_callbacks_cover_input_completion_and_barge_in(monkeypatch):
+    async def go():
+        observed = []
+        complete = asyncio.Event()
+        session = FakeSession([
+            make_response(
+                input_text="spoken request",
+                audio=b"\x01\x00",
+                interrupted=True,
+                complete=True,
+            ),
+        ])
+        client = FakeClient(session)
+        monkeypatch.setattr(live_module, "api_key_from_environment", lambda: "unit-test-key")
+
+        async def input_complete():
+            observed.append("input_complete")
+
+        async def interruption():
+            observed.append("interrupted")
+
+        async def turn_complete():
+            observed.append("turn_complete")
+            complete.set()
+
+        engine = GeminiLiveEngine(
+            selected=True,
+            client_factory=lambda **_kwargs: client,
+            types_module=FakeTypes,
+            on_audio=lambda _pcm: observed.append("audio"),
+            on_input_complete=input_complete,
+            on_interruption=interruption,
+            on_turn_complete=turn_complete,
+        )
+        await engine.start()
+        await asyncio.wait_for(complete.wait(), timeout=1)
+
+        assert observed == ["input_complete", "audio", "interrupted", "turn_complete"]
         await engine.stop()
 
     asyncio.run(go())

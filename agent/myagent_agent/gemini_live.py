@@ -1,4 +1,4 @@
-"""Opt-in Gemini 3.8 Live engine with no microphone or speaker device access."""
+"""Opt-in Gemini 3.8 Live engine; audio devices remain owned by Voice."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from .gemini_live_support import (
 Emit = Callable[[dict[str, Any]], Awaitable[None] | None]
 AudioOutput = Callable[[bytes], Awaitable[None] | None]
 Unavailable = Callable[[str], Awaitable[None] | None]
+LifecycleCallback = Callable[[], Awaitable[None] | None]
 
 
 class GeminiLiveEngine:
@@ -49,11 +50,17 @@ class GeminiLiveEngine:
         client_factory: Callable[..., Any] | None = None,
         types_module: Any = None,
         on_unavailable: Unavailable | None = None,
+        on_interruption: LifecycleCallback | None = None,
+        on_input_complete: LifecycleCallback | None = None,
+        on_turn_complete: LifecycleCallback | None = None,
     ) -> None:
         self.emit = emit or (lambda _event: None)
         self.on_audio = on_audio or (lambda _pcm: None)
         self.selected = selected
         self.on_unavailable = on_unavailable
+        self.on_interruption = on_interruption
+        self.on_input_complete = on_input_complete
+        self.on_turn_complete = on_turn_complete
         self.model = model or os.environ.get("MYAGENT_GEMINI_LIVE_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
         self.available = False
         self.unavailable_reason: str | None = None
@@ -176,6 +183,15 @@ class GeminiLiveEngine:
         except Exception as exc:
             await self._report_failure(exc)
 
+    async def end_audio(self) -> None:
+        """Tell Live that the microphone input stream has paused."""
+        if not self.available or self._session is None:
+            return
+        try:
+            await self._session.send_realtime_input(audio_stream_end=True)
+        except Exception as exc:
+            await self._report_failure(exc)
+
     async def send_text(self, text: str) -> None:
         if not self.available or self._session is None:
             raise RuntimeError("Gemini Live engine is unavailable.")
@@ -242,6 +258,8 @@ class GeminiLiveEngine:
         input_transcription = getattr(content, "input_transcription", None)
         if input_transcription is not None and getattr(input_transcription, "text", ""):
             await self._emit_transcript(str(input_transcription.text), final=True)
+            if self.on_input_complete:
+                await self._call(self.on_input_complete)
             await self._set_status("thinking")
 
         model_turn = getattr(content, "model_turn", None)
@@ -264,6 +282,8 @@ class GeminiLiveEngine:
 
         if getattr(content, "interrupted", False):
             self._output_transcript.clear()
+            if self.on_interruption:
+                await self._call(self.on_interruption)
             self._publish(EngineEvent(kind="interrupted"))
             await self._set_status("listening")
 
@@ -274,6 +294,8 @@ class GeminiLiveEngine:
                 await self._emit(events.message(transcript))
                 self._publish(EngineEvent(kind="output_transcript", text=transcript))
             self._publish(EngineEvent(kind="turn_complete"))
+            if self.on_turn_complete:
+                await self._call(self.on_turn_complete)
             await self._set_status("listening")
 
     async def _emit_transcript(self, text: str, *, final: bool) -> None:

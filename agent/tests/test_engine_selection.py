@@ -43,10 +43,17 @@ class FakeGeminiEngine:
     start_available = True
     start_reason = None
 
-    def __init__(self, *, emit=None, selected=False, on_unavailable=None):
+    def __init__(
+        self, *, emit=None, selected=False, on_unavailable=None, on_audio=None,
+        on_interruption=None, on_input_complete=None, on_turn_complete=None,
+    ):
         self.emit = emit
         self.selected = selected
         self.on_unavailable = on_unavailable
+        self.on_audio = on_audio
+        self.on_interruption = on_interruption
+        self.on_input_complete = on_input_complete
+        self.on_turn_complete = on_turn_complete
         self.available = False
         self.unavailable_reason = None
         self.model = "fake-live-model"
@@ -93,6 +100,9 @@ class FakeVoice:
     ears = None
     conversation = False
     wake = None
+    live_starts = 0
+    live_stops = 0
+    audio_state = None
 
     def set_wake(self, enabled):
         self.wake_enabled = enabled
@@ -101,6 +111,35 @@ class FakeVoice:
         return None
 
     def end_conversation(self):
+        return None
+
+    async def start_listening(self):
+        self.live_starts += 1
+        return None
+
+    async def stop_listening(self):
+        self.live_stops += 1
+        return None
+
+    def bind_loop(self):
+        return None
+
+    def set_live_engine(self, _engine, on_audio_state=None):
+        self.audio_state = on_audio_state
+
+    async def interrupt_live_audio(self):
+        return None
+
+    async def stop_live_listening(self, **_kwargs):
+        return None
+
+    async def play_live_audio(self, _pcm):
+        return None
+
+    async def hush_live_audio(self):
+        return None
+
+    async def live_turn_complete(self):
         return None
 
 
@@ -169,6 +208,7 @@ def test_selected_gemini_connects_and_reports_google_data_sharing(monkeypatch, t
             "engine": "gemini_live",
             "state": "connected",
             "data_shared": True,
+            "audio_streaming": False,
             "model": "fake-live-model",
             "reason": None,
         },
@@ -231,6 +271,31 @@ def test_say_command_is_forwarded_to_selected_engine(monkeypatch, tmp_path):
     asyncio.run(server._handle("say", {"text": "hello Gemini"}))
     assert live.text == ["hello Gemini"]
     assert local.text == ["hello local"]
+
+
+def test_gemini_voice_commands_start_and_stop_listening(monkeypatch, tmp_path):
+    install_fakes(monkeypatch, tmp_path)
+    asyncio.run(server.select_voice_engine("gemini_live"))
+    voice = server.voice
+
+    asyncio.run(server._handle("voice.start", {}))
+    asyncio.run(server._handle("voice.stop", {}))
+
+    assert voice.live_starts == 1
+    assert voice.live_stops == 1
+
+
+def test_gemini_audio_streaming_status_is_additive(monkeypatch, tmp_path):
+    _, _, sent = install_fakes(monkeypatch, tmp_path)
+    asyncio.run(server.select_voice_engine("gemini_live"))
+    voice = server.voice
+
+    asyncio.run(voice.audio_state(True))
+    asyncio.run(voice.audio_state(False))
+
+    statuses = [event for event in sent if event["type"] == "engine.status"]
+    assert [event["payload"]["audio_streaming"] for event in statuses[-2:]] == [True, False]
+    assert all(event["payload"]["data_shared"] is True for event in statuses[-2:])
 
 
 def test_switching_back_closes_google_data_sharing(monkeypatch, tmp_path):

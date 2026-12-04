@@ -276,6 +276,25 @@ The UI may expose engine selection and show a degraded feature state through
 the existing `hello.features` object. Add `engine` and `gemini_live` fields
 there only after updating both `Features` definitions and the handshake tests.
 
+### Phase 3c audio-device and privacy notes
+
+- Reuse MyAgent's selected/default microphone path and its single 16 kHz capture
+  stream. Send captured PCM to Gemini only while `gemini_live` is selected, the
+  session is connected, and push-to-talk or a recognized wake word has actively
+  started listening. Respect the existing `speak_replies` mute setting: when it
+  is off, do not stream microphone audio or play Gemini audio. Stop capture on
+  end-of-speech, stop/hush, mute, engine change, or session failure; never
+  stream microphone audio in local mode.
+- Route returned 24 kHz mono PCM through the existing default speaker device
+  path, with an independent playback queue that can be flushed on interruption.
+- Do not mute the user's speakers as an echo-control measure. Headphones are
+  recommended while using live voice. Echo cancellation/guarding is deferred
+  follow-up work; do not keep the microphone open during Gemini playback in
+  this phase.
+- Keep the additive `engine.status` event; `audio_streaming: true` means audio
+  is currently being sent to Google, while `data_shared` continues to indicate
+  that a Gemini session is open for text conversation.
+
 ## 4. Configuration and environment
 
 Add settings in `agent/myagent_agent/config.py`:
