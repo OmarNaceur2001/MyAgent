@@ -35,6 +35,7 @@ from .timer import PomodoroConfig, TimerService
 from .tools import Toolbox
 from .voice import Voice
 from .web_security import AGENT_SUBPROTOCOL, is_valid_agent_session
+from .engine import PipelineEngine
 
 log = logging.getLogger("myagent")
 
@@ -94,6 +95,8 @@ brain = Brain(llm, toolbox, emit, broker, ActionLog(DATA_DIR / "actions.log"),
               settings.max_steps, settings.confirm_timeout_s, settings.user_name, memory=memory)
 voice = Voice(emit=hub.broadcast, on_text=lambda text: handle_say(text, spoken=True),
               is_busy=lambda: brain.busy, user_name=settings.user_name)
+engine = PipelineEngine(llm=llm, voice=voice, brain=brain,
+                        on_text=lambda text: handle_say(text, spoken=True))
 prefs = Prefs(DATA_DIR / "prefs.json")
 voice.wake_enabled = prefs.values["wake_word"]
 voice.speak_replies = prefs.values["speak_replies"]
@@ -129,11 +132,11 @@ async def lifespan(_: FastAPI):
     log.info("LLM: %s (%s) · tools: %s", getattr(llm, "model", settings.model),
              "ready" if await llm.available() else "NOT available or not configured",
              ", ".join(toolbox.tools))
-    voice.start_background()
+    await engine.start()
     if voice.wake and voice.wake_enabled:
         log.info('Say "Hey MyAgent" any time (wake word on)')
     yield
-    voice.shutdown()
+    await engine.stop()
     await timers.stop()
 
 
@@ -203,7 +206,7 @@ async def handle(name: str, args: dict) -> None:
 async def _handle(name: str, args: dict) -> None:
     if name == "say":
         voice.end_conversation()  # typing ends hands-free conversation mode
-        await handle_say(str(args.get("text", "")))
+        await engine.send_text(str(args.get("text", "")))
     elif name in ("timer.start", "pomodoro.start", "timer.pause", "timer.resume", "timer.stop", "timer.skip"):
         await run_intent(Intent(name, args), speak=False)
     elif name == "voice.start":
@@ -243,8 +246,7 @@ async def _handle(name: str, args: dict) -> None:
     elif name == "computer.stop":
         # Emergency stop: block every further action first, then cancel whatever is running.
         await computer.emergency_stop()
-        voice.stop_speaking()
-        voice.end_conversation()
+        await engine.interrupt()
         await brain.cancel()
         await hub.broadcast(events.message("Emergency stop. I've stopped controlling the computer.", tone="neutral"))
     elif name == "computer.status":
@@ -262,11 +264,9 @@ async def _handle(name: str, args: dict) -> None:
                 voice.stop_speaking()
         await hub.broadcast(prefs_event())
     elif name == "voice.hush":
-        voice.stop_speaking()
-        voice.end_conversation()
+        await engine.interrupt()
     elif name == "agent.cancel":
-        voice.stop_speaking()
-        voice.end_conversation()
+        await engine.interrupt()
         if not await brain.cancel():
             await hub.broadcast(events.status("idle"))
     elif name == "game.result":
