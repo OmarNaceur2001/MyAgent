@@ -1,6 +1,7 @@
 # MyAgent
 
 ![MyAgent](assets/home.png)
+
 MyAgent is a desktop AI companion with an animated character, voice interaction, a local AI agent, and a small set of computer-use tools.
 
 The project has three main parts:
